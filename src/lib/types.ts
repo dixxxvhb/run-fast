@@ -12,7 +12,8 @@ export type Activity = {
 };
 export type Challenge = { id: string; by: string | null; name: string; kind: 'together' | 'most'; metric: Metric; sport: Sport | null; target: number | null; starts: string; ends: string };
 export type Crew = { id: string; name: string; code: string; size: number };
-export type Home = { me: Who; crews: Crew[]; crew: Crew | null; people: Person[]; activities: Activity[]; challenges: Challenge[] };
+export type Note = { id: string; words: string; place: string; stage: 'sent' | 'working' | 'question' | 'live' | 'aside'; reply: string | null; options: string[]; answer: string | null; at: string; fresh: boolean; pending?: boolean };
+export type Home = { news?: number; me: Who; crews: Crew[]; crew: Crew | null; people: Person[]; activities: Activity[]; challenges: Challenge[] };
 export type PersonPage = Person & { activities: Activity[] };
 
 /** name on the button, what they did in the feed, and whether miles make sense */

@@ -20,7 +20,7 @@ export function LogSheet({ mine, edit, onSave, onDelete, onClose }: { mine: Acti
   const bad = !(min >= 1 && min <= 1440) ? 'Minutes go from 1 to 1440' : takesMiles && miles && !(mi > 0 && mi <= 300) ? 'Check the miles' : !day || day > now ? 'Pick today or earlier' : day < addDays(now, -729) ? 'Pick a day in the last two years' : '';
   const step = (n: number) => { setTouched(true); setMinutes(String(Math.max(5, Math.min(1440, (min || 0) + n)))); };
   return (
-    <Sheet title={edit ? 'Edit workout' : 'What did you do?'} onClose={onClose}>
+    <Sheet title={edit ? 'Edit workout' : 'What did you do?'} about={edit ? 'Editing a workout' : 'Adding a workout'} onClose={onClose}>
       <form onSubmit={e => { e.preventDefault(); if (!bad) onSave({ id: edit?.id ?? crypto.randomUUID(), sport, day, minutes: min, miles: takesMiles && mi > 0 ? mi : null, effort: effort || null, note: note.trim() || null, private: priv }); }}>
         <div className="sports" role="group" aria-label="Workout">{SPORTS.map(s => <button type="button" key={s} aria-pressed={s === sport} onClick={() => choose(s)}>{SPORT[s].label}</button>)}</div>
         <div className="dial">

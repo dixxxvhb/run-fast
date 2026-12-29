@@ -2,6 +2,7 @@
 import { chromium } from 'playwright';
 import { mkdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 const base = process.argv[2] || 'http://localhost:5194/'; mkdirSync('shots', { recursive: true });
 const b = await chromium.launch({ channel: 'chrome' }), errors = [];
 const phone = async (scheme = 'light') => { const c = await b.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, colorScheme: scheme, permissions: ['clipboard-read', 'clipboard-write'] }); await c.addInitScript(() => { delete Navigator.prototype.share; }); const p = await c.newPage(); p.on('pageerror', e => errors.push(e.message)); return p; };
@@ -16,7 +17,7 @@ try {
   const m = await phone('dark'); await m.goto(link.replace(/^https?:\/\/[^/]+\/(run-fast\/)?/, base)); await m.getByText("You're invited to Slow Pokes.").waitFor(); await shot(m, '3-invited');
   await m.getByLabel('Your name').fill('ZZMike'); await m.getByRole('button', { name: 'Join Slow Pokes' }).click(); await m.getByRole('heading', { name: 'Slow Pokes' }).waitFor(); ok('friend joins from the link');
   await a.getByRole('button', { name: 'Add', exact: true }).click(); await shot(a, '4-log'); await a.getByRole('button', { name: 'Close' }).click();
-  await log(a, 'Run', 28, 2.4, () => a.getByLabel('Note').fill('Legs felt great after the first mile')); await a.getByText('You ran').waitFor(); ok('logs a run');
+  await log(a, 'Run', 28, 2.4, () => a.getByRole('textbox', { name: 'Note', exact: true }).fill('Legs felt great after the first mile')); await a.getByText('You ran').waitFor(); ok('logs a run');
   await log(a, 'Yoga', 40, 0, () => a.getByLabel('Only I can see this').check());
   await log(m, 'Run', 31, 3.1); await log(m, 'Gym', 45); await log(m, 'Walk', 25, 1.2);
   await m.reload(); await m.getByText('ZZKay ran').waitFor(); assert.equal(await m.getByText('did yoga').count(), 0); ok('friend sees the run, never the private yoga');
@@ -30,7 +31,16 @@ try {
   const a2 = await phone(); await a2.goto(base); await a2.getByRole('button', { name: 'I already have Run Fast' }).click(); await a2.getByLabel('Code').fill(code); await a2.getByRole('button', { name: "That's me" }).click(); await a2.getByRole('heading', { name: 'Slow Pokes' }).waitFor(); await a2.getByText('You ran').waitFor(); ok('second device is the same person');
   for (const [p, n] of [[a, 'phone'], [m, 'dark phone']]) assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), n + ' scrolls sideways');
   await a2.setViewportSize({ width: 320, height: 568 }); await a2.waitForTimeout(400); assert.ok(await a2.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'small phone scrolls sideways'); await shot(a2, '8-small'); ok('nothing runs off the side, down to 320 wide');
-  await a.getByRole('button', { name: 'Delete my account' }).click(); await a.getByRole('button', { name: /Yes, delete everything/ }).click(); await a.getByText('Your week, and your friends').waitFor(); await m.reload(); await m.getByText('ZZKay').first().waitFor({ state: 'detached', timeout: 10000 }); await m.getByText('You ran').waitFor(); ok('deleting an account takes their workouts with it');
+  await a.getByRole('button', { name: 'Close' }).click();
+  // notes to Dixon: written on a page and in a sheet, asked about, answered, live
+  const desk = (...x) => execFileSync('node', ['scripts/notes.mjs', ...x]).toString();
+  await a.getByRole('button', { name: 'Leave Dixon a note' }).click(); await a.getByLabel('Your note').fill('ZZ the dates are tiny'); await shot(a, '9-note'); await a.getByRole('button', { name: 'Crew', exact: true }).click(); await a.getByText('About: Your page').waitFor(); await a.getByRole('button', { name: 'Send', exact: true }).click(); await a.getByText('Sent to Dixon').waitFor();
+  await a.getByRole('button', { name: 'Close', exact: true }).click(); await a.getByRole('button', { name: 'Add', exact: true }).click(); await a.getByRole('button', { name: 'Leave a note about this' }).click(); await a.getByText('About: Adding a workout').waitFor(); await a.getByLabel('Your note').fill('ZZ add rowing'); await a.getByRole('button', { name: 'Send', exact: true }).click(); await a.getByText('Sent to Dixon').waitFor(); ok('notes know the screen, even inside a sheet');
+  const nums = [...desk().matchAll(/^\s*(\d+)\s.*ZZKay/gm)].map(x => x[1]); assert.equal(nums.length, 2); const tiny = desk('show', nums[0]).includes('tiny') ? 0 : 1;
+  desk('ask', nums[tiny], 'Which dates?', "All of 'em|Just the bars"); desk('take', nums[1 - tiny]); await a.reload(); await a.getByRole('button', { name: 'Notes for Dixon, 1 new' }).click(); await a.getByRole('button', { name: '1 answer from Dixon' }).click(); await a.getByText('Which dates?').waitFor(); await a.getByRole('heading', { name: 'Working on it' }).waitFor(); await shot(a, '10-notes', true);
+  await a.getByRole('button', { name: "All of 'em" }).click(); await a.getByText("You said: All of 'em").waitFor(); desk('live', nums[tiny], "Bigger now. Look at your page."); await a.reload(); await a.getByText('Bigger now.').waitFor(); assert.ok(desk('all').includes("All of 'em")); await a.getByRole('button', { name: 'Leave Dixon a note' }).waitFor(); ok('a question, an answer, and live, both ways');
+  await m.goto(base + '#/notes'); await m.reload(); await m.getByRole('heading', { name: 'Notes for Dixon' }).waitFor(); await m.waitForTimeout(1200); assert.equal(await m.getByText('tiny').count(), 0); await m.goto(base); ok('friends never see them');
+  await a.goto(base); await a.reload(); await a.getByRole('button', { name: 'You', exact: true }).last().click(); await a.getByRole('button', { name: 'Settings' }).click(); await a.getByRole('button', { name: 'Delete my account' }).click(); await a.getByRole('button', { name: /Yes, delete everything/ }).click(); await a.getByText('Your week, and your friends').waitFor(); await m.reload(); await m.getByText('ZZKay').first().waitFor({ state: 'detached', timeout: 10000 }); await m.getByText('You ran').waitFor(); ok('deleting an account takes their workouts with it');
   // the Home Screen app: installable, asks an iPhone to install it, and opens with no signal
   const man = await (await fetch(new URL('manifest.webmanifest', base))).json(); assert.equal(man.display, 'standalone'); for (const i of man.icons) assert.equal((await fetch(new URL(i.src, base))).status, 200);
   await m.evaluate(() => navigator.serviceWorker.ready); await m.reload(); await m.getByText('You ran').waitFor(); await m.waitForTimeout(800); await m.context().setOffline(true); await m.reload(); await m.getByText('You ran').waitFor(); await m.context().setOffline(false); ok('opens with no signal, workouts and all');

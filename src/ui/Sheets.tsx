@@ -80,13 +80,15 @@ export function CrewSheet({ d, onSwitch, onClose, toast }: { d: Home; onSwitch: 
     </Sheet>
   );
 }
-export function MeSheet({ d, onDone, onGone, onClose }: { d: Home; onDone: () => Promise<void>; onGone: () => void; onClose: () => void }) {
+export function MeSheet({ d, onDone, onGone, onNotes, onClose }: { d: Home; onDone: () => Promise<void>; onGone: () => void; onNotes: () => void; onClose: () => void }) {
   const [name, setName] = useState(d.me.name), [color, setColor] = useState(d.me.color), [code, setCode] = useState(''), [sure, setSure] = useState(false), { busy, err, run } = useBusy();
   return (
     <Sheet title="Settings" onClose={onClose}>
       <label className="row"><span>Name</span><input value={name} maxLength={24} onChange={e => setName(e.target.value)} /></label>
       <Swatches value={color} onChange={setColor} />
       <button className="big" disabled={busy || !name.trim() || (name.trim() === d.me.name && color === d.me.color)} onClick={() => run(async () => { await api.updateMe(name, color); await onDone(); onClose(); })}>Save</button>
+      <h3>Something off, or missing?</h3>
+      <button className="chip" onClick={onNotes}>Notes for Dixon</button>
       <h3>Use it on another phone or browser</h3>
       <p className="soft">Open Run Fast there, tap "I already have Run Fast", and type this code.</p>
       {code ? <p className="code">{code}</p> : <button className="chip" disabled={busy} onClick={() => run(async () => setCode(await api.linkCode()))}>Get a code</button>}
@@ -97,4 +99,4 @@ export function MeSheet({ d, onDone, onGone, onClose }: { d: Home; onDone: () =>
     </Sheet>
   );
 }
-export const forget = () => ['token', 'home', 'waiting', 'crew', 'keepit'].forEach(k => store.put(k, null));
+export const forget = () => ['token', 'home', 'waiting', 'waitingnotes', 'notetext', 'noteplace', 'crew', 'keepit'].forEach(k => store.put(k, null));

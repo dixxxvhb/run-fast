@@ -50,6 +50,23 @@ begin
   assert runfast_home(runfast_redeem_code(code)->>'token', null, t)->'me'->>'id' = ida::text, 'second device is me';
   ok := false; begin perform runfast_redeem_code(code); exception when others then ok := true; end; assert ok, 'a code works once';
 
+  -- notes: only the writer's; editable until Dixon starts; a question comes back answered
+  perform runfast_note_send(tb, priv, 'too small', 'Crew page', '{}'); perform runfast_note_send(tb, priv, 'text is too small', 'Crew page', '{}');
+  assert jsonb_array_length(runfast_notes(tb)) = 1 and runfast_notes(tb)->0->>'words' = 'text is too small', 'a note edits in place';
+  assert jsonb_array_length(runfast_notes(ta)) = 0, 'nobody else in the crew sees it';
+  ok := false; begin perform runfast_note_send(ta, priv, 'mine now', 'x', '{}'); exception when others then ok := true; end; assert ok, 'cannot take over a note';
+  perform runfast_note_remove(ta, priv); assert exists (select 1 from runfast.notes where id = priv), 'cannot remove hers';
+  assert (runfast_home(tb, null, t)->>'news')::int = 0, 'nothing new yet';
+  update runfast.notes set stage = 'question', reply = 'Which text?', options = '["All of it","The dates"]', desk_at = clock_timestamp() where id = priv;
+  assert (runfast_home(tb, null, t)->>'news')::int = 1 and (runfast_home(ta, null, t)->>'news')::int = 0, 'the question is news to her only';
+  perform runfast_note_answer(tb, priv, 'All of it');
+  ok := false; begin perform runfast_note_answer(tb, priv, 'again'); exception when others then ok := true; end; assert ok, 'answered once';
+  update runfast.notes set stage = 'working' where id = priv;
+  perform runfast_note_send(tb, priv, 'text is too small', 'Crew page', '{}');
+  ok := false; begin perform runfast_note_send(tb, priv, 'changed', 'Crew page', '{}'); exception when others then ok := true; end; assert ok, 'words are locked once started, a retry is not an error';
+  ok := false; begin perform runfast_note_remove(tb, priv); exception when others then ok := true; end; assert ok, 'and it cannot be pulled out';
+  assert not has_table_privilege('anon', 'runfast.notes', 'select'), 'notes table is closed';
+
   perform runfast_leave(tb, (crew->>'id')::uuid);
   ok := false; begin perform runfast_person(tb, ida); exception when others then ok := true; end; assert ok, 'leaving closes the door';
   perform runfast_delete_me(ta);

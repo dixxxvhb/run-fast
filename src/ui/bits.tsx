@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { Who } from '../lib/types';
+import { SheetPen } from './Notes';
 
 export const tint = (color: string) => ({ ['--c' as string]: color }) as CSSProperties;
 export const Dot = ({ p, size = 40 }: { p: Pick<Who, 'name' | 'color'>; size?: number }) => (
@@ -21,7 +22,7 @@ export function useGlide(to: number, ms = 1100) {
   }, [to, ms]);
   return v;
 }
-export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Sheet({ title, about, onClose, children }: { title: string; about?: string; onClose: () => void; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null), close = useRef(onClose); close.current = onClose;
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
@@ -33,7 +34,7 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
   return (
     <div className="veil" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="sheet" ref={box} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}>
-        <header><h2>{title}</h2><button className="quiet" onClick={onClose}>Close</button></header>
+        <header><h2 className="grow">{title}</h2><SheetPen title={about ?? title} /><button className="quiet" onClick={onClose}>Close</button></header>
         {children}
       </div>
     </div>

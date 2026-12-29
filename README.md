@@ -10,4 +10,5 @@ Free stack: GitHub Pages plus an existing free Supabase project, walled into its
 - `src/lib`: dates, stats, track geometry, API. Tests: `npm test`.
 - A workout is written to the phone first and sent when there is signal. The phone makes its id, so a retry lands once.
 - `node scripts/qa.mjs [url]`: two test people end to end on a phone-sized screen. Always run `node scripts/clean-qa.mjs` after.
+- Notes: anyone can leave one from any screen. `node scripts/notes.mjs` lists them; `show`, `take`, `ask`, `live`, `aside` move them. Mark one live only after it is deployed.
 - Deploy: `bash scripts/deploy.sh` (tests, builds, pushes `gh-pages`).

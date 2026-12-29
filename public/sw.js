@@ -8,6 +8,7 @@ self.addEventListener('activate', (e) => e.waitUntil((async () => {
 self.addEventListener('fetch', (e) => {
   const req = e.request, url = new URL(req.url);
   const font = /fonts\.(googleapis|gstatic)\.com$/.test(url.hostname);
+  if (url.pathname.endsWith('/version.json')) return; // always the live one
   if (req.method !== 'GET' || (url.origin !== self.location.origin && !font)) return;
   e.respondWith((async () => {
     const cache = await caches.open(CACHE);

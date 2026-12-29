@@ -90,6 +90,24 @@ create table if not exists runfast.challenges (
 );
 create index if not exists challenges_crew_idx on runfast.challenges (crew_id);
 
+-- Notes to Dixon about the app itself: what's broken, what would be better. Only the writer and Dixon see them.
+create table if not exists runfast.notes (
+  id uuid primary key,
+  n int generated always as identity unique,
+  person_id uuid not null references runfast.people(id) on delete cascade,
+  words text not null check (length(words) between 1 and 2000),
+  place text not null check (length(place) <= 80),
+  info jsonb not null default '{}' check (length(info::text) <= 2000),
+  stage text not null default 'sent' check (stage in ('sent','working','question','live','aside')),
+  reply text check (length(reply) <= 1000),
+  options jsonb not null default '[]',
+  answer text check (length(answer) <= 1000),
+  created_at timestamptz not null default now(),
+  desk_at timestamptz,
+  seen_at timestamptz
+);
+create index if not exists notes_person_idx on runfast.notes (person_id);
+
 revoke all on schema runfast from public, anon, authenticated;
 revoke all on all tables in schema runfast from public, anon, authenticated;
 
@@ -276,6 +294,7 @@ begin
     (select min(starts) from runfast.challenges where crew_id = c.id and ends >= t - 7));
   return jsonb_build_object(
     'me', runfast.person_json(p),
+    'news', (select count(*) from runfast.notes n where n.person_id = me and n.desk_at > coalesce(n.seen_at, '-infinity')),
     'crews', (select coalesce(jsonb_agg(runfast.crew_json(cr) order by m.joined_at), '[]')
                 from runfast.crews cr join runfast.members m on m.crew_id = cr.id and m.person_id = me),
     'crew', case when c.id is null then null else runfast.crew_json(c) end,
@@ -395,6 +414,48 @@ declare me uuid := runfast.who(p_token);
 begin
   delete from runfast.challenges where id = p_id and created_by = me;
   if not found then raise exception 'Only the person who started it can take it down'; end if;
+end $$;
+
+-- ---------- notes to Dixon ----------
+-- Safe to repeat, like a workout. Words can still be changed until someone starts on the note.
+create or replace function public.runfast_note_send(p_token text, p_id uuid, p_words text, p_place text, p_info jsonb) returns void
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token); hit uuid;
+begin
+  if not exists (select 1 from runfast.notes where id = p_id) and (select count(*) from runfast.notes where person_id = me) >= 300 then raise exception 'That is a lot of notes. Tell Dixon in person.'; end if;
+  insert into runfast.notes (id, person_id, words, place, info) values (p_id, me, left(trim(p_words), 2000), left(coalesce(p_place, ''), 80), coalesce(p_info, '{}'))
+  on conflict (id) do update set words = excluded.words where runfast.notes.person_id = me and (runfast.notes.stage = 'sent' or runfast.notes.words = excluded.words)
+  returning id into hit;
+  if hit is null then raise exception 'Dixon already started on that one. Add another note instead.'; end if;
+end $$;
+
+create or replace function public.runfast_note_remove(p_token text, p_id uuid) returns void
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token);
+begin
+  delete from runfast.notes where id = p_id and person_id = me and stage = 'sent';
+  if not found and exists (select 1 from runfast.notes where id = p_id and person_id = me) then raise exception 'Dixon already started on that one'; end if;
+end $$;
+
+create or replace function public.runfast_note_answer(p_token text, p_id uuid, p_answer text) returns void
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token);
+begin
+  update runfast.notes set answer = left(trim(p_answer), 1000), stage = 'sent', seen_at = now()
+   where id = p_id and person_id = me and stage = 'question' and trim(p_answer) <> '';
+  if not found then raise exception 'That question is already answered'; end if;
+end $$;
+
+-- What I sent and where each one stands. Reading the list marks the answers seen; `fresh` says which were new.
+create or replace function public.runfast_notes(p_token text) returns jsonb
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token); out jsonb;
+begin
+  select coalesce(jsonb_agg(jsonb_build_object('id', n.id, 'words', n.words, 'place', n.place, 'stage', n.stage, 'reply', n.reply, 'options', n.options,
+    'answer', n.answer, 'at', n.created_at, 'fresh', n.desk_at > coalesce(n.seen_at, '-infinity')) order by n.created_at desc), '[]') into out
+    from runfast.notes n where n.person_id = me;
+  update runfast.notes set seen_at = now() where person_id = me and desk_at > coalesce(seen_at, '-infinity');
+  return out;
 end $$;
 
 -- Only the public functions can be called from outside.
