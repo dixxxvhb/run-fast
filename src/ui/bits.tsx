@@ -3,9 +3,10 @@ import type { Who } from '../lib/types';
 import { SheetPen } from './Notes';
 
 export const tint = (color: string) => ({ ['--c' as string]: color }) as CSSProperties;
-export const Dot = ({ p, size = 40 }: { p: Pick<Who, 'name' | 'color'>; size?: number }) => (
-  <span className="dot" style={{ ...tint(p.color), width: size, height: size, fontSize: size * 0.42 }} aria-hidden>{p.name.trim()[0]?.toUpperCase()}</span>
-);
+export const Dot = ({ p, size = 40 }: { p: Pick<Who, 'name' | 'color' | 'photo'>; size?: number }) => p.photo
+  ? <img className="dot" src={p.photo} width={size} height={size} alt="" style={{ width: size, height: size }} />
+  : <span className="dot" style={{ ...tint(p.color), width: size, height: size, fontSize: size * 0.42 }} aria-hidden>{[...p.name.trim()][0]?.toUpperCase()}</span>;
+export const Shape = ({ d }: { d: string }) => <svg className="shape" viewBox="0 0 100 100" aria-hidden><path d={d} /></svg>;
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 /** Eases toward the value it's given, so a saved run glides the lane forward instead of jumping. */
 export function useGlide(to: number, ms = 1100) {

@@ -59,7 +59,7 @@ function Card({ n, onChange }: { n: Note; onChange: () => Promise<void> }) {
       {n.stage === 'question' && <><div className="talk">{n.options.map(o => <button key={o} className="chip" disabled={busy} onClick={() => answer(o)}>{o}</button>)}</div>
         <form className="row" onSubmit={e => { e.preventDefault(); if (text.trim()) void answer(text); }}><input value={text} maxLength={1000} placeholder="Or say it your way" aria-label="Your answer" onChange={e => setText(e.target.value)} /><button className="chip on" disabled={busy || !text.trim()}>Send</button></form></>}
       {n.stage === 'sent' && !n.answer && (edit === null
-        ? <div className="talk"><button className="chip" onClick={() => setEdit(n.words)}>Change</button><button className="chip" disabled={busy} onClick={() => run(async () => { dropNote(n.id); await api.noteRemove(n.id); await onChange(); })}>Remove</button></div>
+        ? <div className="talk"><button className="chip" onClick={() => setEdit(n.words)}>Change</button><button className="chip" disabled={busy} onClick={() => run(async () => { dropNote(n.id); await api.noteRemove(n.id).catch(e => { if (!n.pending) throw e; }); await onChange(); })}>Remove</button></div>
         : <div className="talk"><button className="chip on" disabled={busy || !edit.trim()} onClick={() => run(async () => { holdNote({ id: n.id, words: edit.trim(), place: n.place, info: info() }); const said = await flush(); setEdit(null); await onChange(); if (said) throw new Error(said); })}>Save</button><button className="chip" onClick={() => setEdit(null)}>Cancel</button></div>)}
       {err && <p className="err" role="alert">{err}</p>}
     </article>
@@ -89,11 +89,12 @@ export function NotesPage({ stamp, onBack, onWrite, onSeen }: { stamp: number; o
     </main>
   );
 }
-/** An open Home Screen app never reloads by itself, so it says when there's a newer one. */
+/** An open Home Screen app never reloads by itself, so it says when there's a newer one. It asks for the page itself, the
+ * same thing a reload gets, so tapping never lands back on the old version. */
 export function NewVersion() {
   const [is, setIs] = useState(false);
   useEffect(() => {
-    const look = async () => { if (document.visibilityState !== 'visible' || !import.meta.env.PROD) return; try { const r = await fetch('./version.json', { cache: 'no-store' }); if (r.ok && (await r.json()).v !== __BUILD__) setIs(true); } catch { /* no signal */ } };
+    const look = async () => { if (document.visibilityState !== 'visible' || !import.meta.env.PROD) return; try { const r = await fetch('./', { cache: 'no-store' }), t = r.ok ? await r.text() : ''; if (/assets\/index-/.test(t) && !t.includes(new URL(import.meta.url).pathname.split('/').pop()!)) setIs(true); } catch { /* no signal */ } };
     void look(); const t = setInterval(look, 300000); document.addEventListener('visibilitychange', look);
     return () => { clearInterval(t); document.removeEventListener('visibilitychange', look); };
   }, []);

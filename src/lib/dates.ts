@@ -12,10 +12,13 @@ export const addMonths = (m: string, n: number) => new Date(Date.UTC(+m.slice(0,
 const f = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', ...o });
 export const monthName = (m: string, long = true) => f({ month: long ? 'long' : 'short' }).format(ms(m + '-01'));
 export const shortDay = (d: string) => f({ month: 'short', day: 'numeric' }).format(ms(d));
+/** With the year once it's not this one. */
+export const dayOf = (d: string, now: string) => (d.slice(0, 4) === now.slice(0, 4) ? shortDay(d) : f({ month: 'short', day: 'numeric', year: 'numeric' }).format(ms(d)));
+export const span = (w: string) => { const e = addDays(w, 6); return `${shortDay(w)} to ${w.slice(0, 7) === e.slice(0, 7) ? +e.slice(8) : shortDay(e)}`; };
 export const dayLabel = (d: string, now: string) => {
   const n = daysBetween(d, now);
   if (n === 0) return 'Today';
   if (n === 1) return 'Yesterday';
   if (n > 1 && n < 7) return f({ weekday: 'long' }).format(ms(d));
-  return f({ weekday: 'short', month: 'short', day: 'numeric' }).format(ms(d));
+  return f({ weekday: 'short', month: 'short', day: 'numeric', ...(d.slice(0, 4) === now.slice(0, 4) || Math.abs(n) < 60 ? {} : { year: 'numeric' }) }).format(ms(d));
 };

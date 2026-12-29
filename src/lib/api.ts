@@ -1,10 +1,13 @@
-import type { Activity, Challenge, Crew, Goal, Home, Note, PersonPage, Who } from './types';
+import type { Track } from './gps';
+import type { Activity, Challenge, Crew, Goal, Home, Note, PersonPage, RunPage, Who } from './types';
 import { today } from './dates';
 
 const URL_ = import.meta.env.VITE_SUPABASE_URL as string;
 const KEY = import.meta.env.VITE_SUPABASE_ANON_KEY as string;
-const get = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
-const put = (k: string, v: string | null) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* private mode */ } };
+// A phone that won't store anything (storage full or blocked) still works until the app closes.
+const mem = new Map<string, string | null>();
+const get = (k: string) => { if (mem.has(k)) return mem.get(k)!; try { return localStorage.getItem(k); } catch { return null; } };
+const put = (k: string, v: string | null) => { mem.delete(k); try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { mem.set(k, v); } };
 export const store = { get: (k: string) => get('runfast.' + k), put: (k: string, v: string | null) => put('runfast.' + k, v) };
 export const token = () => store.get('token');
 
@@ -15,15 +18,17 @@ async function rpc<T>(name: string, args: Record<string, unknown>): Promise<T> {
   try {
     r = await fetch(`${URL_}/rest/v1/rpc/runfast_${name}`, { method: 'POST', headers: { apikey: KEY, 'content-type': 'application/json' }, body: JSON.stringify(args), signal: AbortSignal.timeout(15000) });
   } catch { throw new Error('No signal. Try again in a second.'); }
-  const text = await r.text();
-  if (r.ok) return (text ? JSON.parse(text) : null) as T;
-  if (r.status >= 500 || r.status === 429) throw new Error('The server is having a moment. Try again.');
-  let m = ''; try { m = JSON.parse(text).message; } catch { /* not json */ }
-  throw new Refused(m && !/violates|syntax|invalid input/i.test(m) ? m : 'That did not work. Check it and try again.');
+  let j: { code?: string; message?: string } | null;
+  // a gym's sign-in page answers 200 with a web page: that's no signal, not an answer
+  try { const text = await r.text(); j = text ? JSON.parse(text) : null; } catch { throw new Error('No signal. Try again in a second.'); }
+  if (r.ok) return j as T;
+  // Only the database's own no counts as one (ours is P0001, bad values are 22 and 23). Anything else is the server's trouble, and what's waiting keeps waiting.
+  if (!/^(P0001|22|23)/.test(j?.code ?? '')) throw new Error('The server is having a moment. Try again.');
+  throw new Refused(j!.code === 'P0001' && j!.message ? j!.message : 'That did not work. Check it and try again.');
 }
 const mine = <T>(name: string, args: Record<string, unknown> = {}) => rpc<T>(name, { p_token: token(), ...args });
 
-export type Draft = Pick<Activity, 'id' | 'sport' | 'day' | 'minutes' | 'miles' | 'effort' | 'note' | 'private'>;
+export type Draft = Pick<Activity, 'id' | 'day' | 'minutes' | 'miles' | 'effort' | 'note' | 'private' | 'title' | 'started' | 'elapsed' | 'gain' | 'high' | 'steps' | 'bests' | 'mini'> & { track?: Track; /** the whole shape, for its runner */ mine?: string };
 export type NoteDraft = Pick<Note, 'id' | 'words' | 'place'> & { info: Record<string, unknown> };
 export const api = {
   notes: () => mine<Note[]>('notes'),
@@ -36,56 +41,70 @@ export const api = {
   redeem: (code: string) => rpc<{ token: string }>('redeem_code', { p_code: code }),
   home: (crew: string | null) => mine<Home>('home', { p_crew: crew, p_today: today() }),
   person: (id: string) => mine<PersonPage>('person', { p_person: id }),
-  updateMe: (name: string, color: string) => mine<Who>('update_me', { p_name: name, p_color: color }),
+  /** photo: undefined leaves it, '' takes it off */
+  updateMe: (name: string, color: string, photo?: string) => mine<Who>('update_me', { p_name: name, p_color: color, p_photo: photo ?? null }),
+  run: (id: string) => mine<RunPage>('run', { p_id: id }),
   deleteMe: () => mine<void>('delete_me'),
   crewNew: (name: string) => mine<Crew>('crew_new', { p_name: name }),
   join: (code: string) => mine<Crew>('join', { p_code: code }),
   rename: (crew: string, name: string) => mine<Crew>('crew_rename', { p_crew: crew, p_name: name }),
   leave: (crew: string) => mine<void>('leave', { p_crew: crew }),
-  save: (d: Draft) => mine<Activity>('save', { p_id: d.id, p_sport: d.sport, p_day: d.day, p_minutes: d.minutes, p_miles: d.miles, p_effort: d.effort, p_note: d.note, p_private: d.private }),
+  save: (d: Draft) => mine<void>('save', { p_id: d.id, p_run: d }),
   remove: (id: string) => mine<void>('delete', { p_id: id }),
   cheer: (id: string, on: boolean) => mine<void>('cheer', { p_id: id, p_on: on }),
   comment: (id: string, body: string) => mine<void>('comment', { p_id: id, p_body: body }),
   uncomment: (id: string) => mine<void>('comment_delete', { p_id: id }),
-  goalSet: (id: string | null, g: Pick<Goal, 'metric' | 'sport' | 'target'>) => mine<void>('goal_set', { p_id: id, p_metric: g.metric, p_sport: g.sport, p_target: g.target, p_today: today() }),
+  goalSet: (id: string | null, g: Pick<Goal, 'metric' | 'target'>) => mine<void>('goal_set', { p_id: id, p_metric: g.metric, p_sport: null, p_target: g.target, p_today: today() }),
   goalEnd: (id: string) => mine<void>('goal_end', { p_id: id, p_today: today() }),
-  challengeNew: (crew: string, c: Omit<Challenge, 'id' | 'by'>) => mine<void>('challenge_new', { p_crew: crew, p_name: c.name, p_kind: c.kind, p_metric: c.metric, p_sport: c.sport, p_target: c.target, p_starts: c.starts, p_ends: c.ends }),
+  challengeNew: (crew: string, c: Omit<Challenge, 'id' | 'by'>) => mine<void>('challenge_new', { p_crew: crew, p_name: c.name, p_kind: c.kind, p_metric: c.metric, p_sport: null, p_target: c.target, p_starts: c.starts, p_ends: c.ends }),
   challengeDelete: (id: string) => mine<void>('challenge_delete', { p_id: id }),
 };
 
 // ---------- saves that wait for signal ----------
-// A workout is written to the phone first. The server call is safe to repeat (same id), so it is retried until it lands.
-export const waiting = (): Draft[] => { try { return JSON.parse(store.get('waiting') || '[]'); } catch { return []; } };
-const setWaiting = (l: Draft[]) => store.put('waiting', l.length ? JSON.stringify(l) : null);
-export const hold = (d: Draft) => setWaiting([...waiting().filter(x => x.id !== d.id), d]);
-export const drop = (id: string) => setWaiting(waiting().filter(x => x.id !== id));
+// A run is written to the phone first. The server call is safe to repeat (same id), so it is retried until it lands.
+const list = <T>(k: string): T[] => { try { return JSON.parse(store.get(k) || '[]'); } catch { return []; } };
+const setList = (k: string, l: unknown[]) => store.put(k, l.length ? JSON.stringify(l) : null);
+const without = <T extends { id: string }>(l: T[], id: string) => l.filter(x => x.id !== id);
+export const waiting = () => list<Draft>('waiting');
+export const hold = (d: Draft) => { unbin(d.id); setList('waiting', [...without(waiting(), d.id), d]); };
+export const drop = (id: string) => setList('waiting', without(waiting(), id));
 // Notes to Dixon wait the same way.
-export const waitingNotes = (): NoteDraft[] => { try { return JSON.parse(store.get('waitingnotes') || '[]'); } catch { return []; } };
-const setNotes = (l: NoteDraft[]) => store.put('waitingnotes', l.length ? JSON.stringify(l) : null);
-export const holdNote = (n: NoteDraft) => setNotes([...waitingNotes().filter(x => x.id !== n.id), n]);
-export const dropNote = (id: string) => setNotes(waitingNotes().filter(x => x.id !== id));
+export const waitingNotes = () => list<NoteDraft>('waitingnotes');
+export const holdNote = (n: NoteDraft) => setList('waitingnotes', [...without(waitingNotes(), n.id), n]);
+export const dropNote = (id: string) => setList('waitingnotes', without(waitingNotes(), id));
+// A delete waits too: until the Undo is gone, so undoing keeps the cheers and comments, and until there's signal.
+export const UNDO_MS = 7000;
+const bin = () => list<{ id: string; at: number }>('bin');
+export const binIt = (id: string) => { drop(id); setList('bin', [...without(bin(), id), { id, at: Date.now() }]); };
+export const unbin = (id: string) => setList('bin', without(bin(), id));
+
+const no = (e: unknown): e is Refused => e instanceof Refused && e.message !== 'not signed in';
+/** Sends a line one at a time, picking up anything added or changed while it was sending. Stops at the first one with no signal. */
+async function sendAll<T extends { id: string }>(next: () => T | undefined, send: (x: T) => Promise<unknown>, done: (id: string) => void): Promise<string | null> {
+  let said: string | null = null;
+  for (let x = next(); x; x = next()) {
+    const was = JSON.stringify(x);
+    try { await send(x); } catch (e) { if (!no(e)) break; said = e.message; }
+    const now = next();
+    if (now?.id === x.id && JSON.stringify(now) !== was) continue; // edited while it was sending: the newer one goes next
+    done(x.id);
+  }
+  return said;
+}
 let flushing: Promise<string | null> | null = null;
 /** Sends what's waiting. Returns the server's words if it refused one (that one is dropped: it would never land). */
 export function flush(): Promise<string | null> {
   return (flushing ??= (async () => {
-    let said: string | null = null;
-    for (const d of waiting()) {
-      try {
-        await api.save(d);
-        // edited again while this was sending: the newer one stays in line
-        if (JSON.stringify(waiting().find(x => x.id === d.id)) === JSON.stringify(d)) drop(d.id);
-      } catch (e) { if (e instanceof Refused && e.message !== 'not signed in') { drop(d.id); said = e.message; } else break; }
-    }
-    for (const n of waitingNotes()) {
-      try { await api.noteSend(n); dropNote(n.id); }
-      catch (e) { if (e instanceof Refused && e.message !== 'not signed in') { dropNote(n.id); said = e.message; } else break; }
-    }
-    return said;
+    const said = await sendAll(() => waiting()[0], d => api.save(d), drop);
+    await sendAll(() => bin().find(b => Date.now() - b.at > UNDO_MS), b => api.remove(b.id), unbin);
+    return (await sendAll(() => waitingNotes()[0], api.noteSend, dropNote)) ?? said;
   })().finally(() => { flushing = null; }));
 }
+export const byDay = (a: Activity, b: Activity) => (a.day === b.day ? (a.at < b.at ? 1 : -1) : a.day < b.day ? 1 : -1);
+export const asActivity = (d: Draft, me: string, old?: Activity): Activity => { const { track: _, mine, ...run } = d; return { ...(old ?? { at: new Date().toISOString(), cheers: [], comments: [] }), ...run, mini: mine || run.mini || old?.mini || null, who: me }; };
+/** What the server last said, plus what's still on this phone, minus what was just deleted here. */
 export const withWaiting = (acts: Activity[], me: string): Activity[] => {
-  const w = waiting(); if (!w.length) return acts;
+  const w = waiting(), b = new Set(bin().map(x => x.id)); if (!w.length && !b.size) return acts;
   const old = new Map(acts.map(a => [a.id, a]));
-  return [...w.map((d): Activity => ({ ...(old.get(d.id) ?? { at: new Date().toISOString(), cheers: [], comments: [] }), ...d, who: me, pending: true })), ...acts.filter(a => !w.some(d => d.id === a.id))]
-    .sort((a, b) => (a.day === b.day ? (a.at < b.at ? 1 : -1) : a.day < b.day ? 1 : -1));
+  return [...w.map((d): Activity => ({ ...asActivity(d, me, old.get(d.id)), pending: true })), ...acts.filter(a => !b.has(a.id) && !w.some(d => d.id === a.id))].sort(byDay);
 };

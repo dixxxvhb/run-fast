@@ -1,4 +1,4 @@
--- Run Fast: a small group's workouts, goals and challenges. Lives inside figgg's Supabase project in its own
+-- Run Fast: a small group's runs, goals and challenges. Lives inside figgg's Supabase project in its own
 -- `runfast` schema (never exposed to PostgREST). The app reaches it only through public.runfast_* security-definer
 -- functions that take the caller's secret device token. Never add tables to figgg's public schema.
 
@@ -40,13 +40,29 @@ create table if not exists runfast.activities (
   person_id uuid not null references runfast.people(id) on delete cascade,
   sport text not null check (sport in ('run','walk','gym','yoga','pilates','dance','bike','hike','swim','other')),
   day date not null,
-  minutes int not null check (minutes between 1 and 1440),
+  minutes numeric(6,2) not null check (minutes between 1 and 1440),
   miles numeric(6,2) check (miles is null or (miles > 0 and miles <= 300)),
   effort int check (effort between 1 and 10),
   note text check (length(note) <= 280),
   private boolean not null default false,
   created_at timestamptz not null default now()
 );
+-- 12-29: running only (Kaley), so time is kept to the second (28:42 is 28.70). `sport` stays, always 'run' from the app.
+alter table runfast.activities alter column minutes type numeric(6,2);
+alter table runfast.activities add column if not exists title text check (length(title) <= 60), add column if not exists started_at timestamptz,
+  add column if not exists elapsed int check (elapsed between 0 and 864000), add column if not exists gain int check (gain between 0 and 60000), add column if not exists high int check (high between -2000 and 30000),
+  add column if not exists steps int check (steps between 0 and 500000), add column if not exists bests jsonb check (jsonb_typeof(bests) = 'object' and length(bests::text) <= 1000),
+  add column if not exists mini text check (length(mini) <= 1200 and mini ~ '^[ML0-9 .-]*$'),
+  add column if not exists mine text check (length(mine) <= 1200 and mine ~ '^[ML0-9 .-]*$'); -- the whole shape, start and all: only its runner gets it
+drop function if exists runfast.act_json(runfast.activities);
+-- The map and charts of a run, apart from the row so lists stay light. `line` is the whole route and only its runner ever gets it.
+create table if not exists runfast.tracks (
+  activity_id uuid primary key references runfast.activities(id) on delete cascade,
+  data jsonb not null
+);
+drop function if exists public.runfast_save(text, uuid, text, date, int, numeric, int, text, boolean);
+drop function if exists public.runfast_update_me(text, text, text);
+alter table runfast.people add column if not exists photo text check (length(photo) <= 24000 and photo ~ '^data:image/jpeg;base64,[A-Za-z0-9+/=]+$');
 create index if not exists activities_person_day_idx on runfast.activities (person_id, day);
 create table if not exists runfast.cheers (
   activity_id uuid not null references runfast.activities(id) on delete cascade,
@@ -157,12 +173,12 @@ create or replace function runfast.today(p date) returns date
 language sql stable as $$ select greatest(least(coalesce(p, current_date), current_date + 1), current_date - 1) $$;
 
 create or replace function runfast.person_json(p runfast.people) returns jsonb
-language sql stable as $$ select jsonb_build_object('id', p.id, 'name', p.name, 'color', p.color) $$;
+language sql stable as $$ select jsonb_build_object('id', p.id, 'name', p.name, 'color', p.color, 'photo', p.photo) $$;
 
-create or replace function runfast.act_json(a runfast.activities) returns jsonb
+create or replace function runfast.act_json(a runfast.activities, me uuid) returns jsonb
 language sql stable security definer set search_path = runfast as $$
   select jsonb_build_object('id', a.id, 'who', a.person_id, 'sport', a.sport, 'day', a.day, 'minutes', a.minutes, 'miles', a.miles,
-    'effort', a.effort, 'note', a.note, 'private', a.private, 'at', a.created_at,
+    'effort', a.effort, 'note', a.note, 'private', a.private, 'at', a.created_at, 'title', a.title, 'started', a.started_at, 'elapsed', a.elapsed, 'gain', a.gain, 'high', a.high, 'steps', a.steps, 'bests', a.bests, 'mini', case when a.person_id = me then coalesce(a.mine, a.mini) else a.mini end,
     'cheers', (select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name) order by c.created_at), '[]')
                  from runfast.cheers c join runfast.people p on p.id = c.person_id where c.activity_id = a.id),
     'comments', (select coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'who', p.id, 'name', p.name, 'body', c.body, 'at', c.created_at) order by c.created_at), '[]')
@@ -212,11 +228,12 @@ begin
   return jsonb_build_object('token', runfast.new_token(v));
 end $$;
 
-create or replace function public.runfast_update_me(p_token text, p_name text, p_color text) returns jsonb
+create or replace function public.runfast_update_me(p_token text, p_name text, p_color text, p_photo text) returns jsonb
 language plpgsql security definer set search_path = runfast, public as $$
 declare me uuid := runfast.who(p_token); p runfast.people;
 begin
-  update runfast.people set name = coalesce(nullif(left(trim(p_name), 24), ''), name), color = coalesce(nullif(p_color, ''), color)
+  update runfast.people set name = coalesce(nullif(left(trim(p_name), 24), ''), name), color = coalesce(nullif(p_color, ''), color),
+    photo = case when p_photo is null then photo else nullif(p_photo, '') end
    where id = me returning * into p;
   return runfast.person_json(p);
 end $$;
@@ -302,7 +319,7 @@ begin
                   (select coalesce(jsonb_agg(runfast.goal_json(g) order by g.started_on, g.id), '[]') from runfast.goals g
                     where g.person_id = x.id and (g.ended_on is null or g.ended_on >= since))) order by (x.id <> me), x.created_at), '[]')
                 from runfast.people x where x.id = me or exists (select 1 from runfast.members m where m.crew_id = c.id and m.person_id = x.id)),
-    'activities', (select coalesce(jsonb_agg(runfast.act_json(a) order by a.day desc, a.created_at desc), '[]') from runfast.activities a
+    'activities', (select coalesce(jsonb_agg(runfast.act_json(a, me) order by a.day desc, a.created_at desc), '[]') from runfast.activities a
                 where a.day >= since and (a.person_id = me
                    or (not a.private and exists (select 1 from runfast.members m where m.crew_id = c.id and m.person_id = a.person_id)))),
     'challenges', (select coalesce(jsonb_agg(jsonb_build_object('id', h.id, 'by', h.created_by, 'name', h.name, 'kind', h.kind, 'metric', h.metric,
@@ -319,26 +336,43 @@ begin
   select * into p from runfast.people where id = p_person;
   return runfast.person_json(p) || jsonb_build_object(
     'goals', (select coalesce(jsonb_agg(runfast.goal_json(g) order by g.started_on, g.id), '[]') from runfast.goals g where g.person_id = p.id),
-    'activities', (select coalesce(jsonb_agg(runfast.act_json(a) order by a.day desc, a.created_at desc), '[]') from runfast.activities a
+    'activities', (select coalesce(jsonb_agg(runfast.act_json(a, me) order by a.day desc, a.created_at desc), '[]') from runfast.activities a
                     where a.person_id = p.id and (p.id = me or not a.private)));
 end $$;
 
 -- ---------- logging ----------
 -- Safe to repeat: the phone makes the id, so a save retried on bad signal lands once. Also edits, and undoes a delete.
-create or replace function public.runfast_save(p_token text, p_id uuid, p_sport text, p_day date, p_minutes int, p_miles numeric, p_effort int, p_note text, p_private boolean)
-returns jsonb language plpgsql security definer set search_path = runfast, public as $$
-declare me uuid := runfast.who(p_token); a runfast.activities;
+-- An edit comes without the track and keeps the one it has. Out of room for maps: the run still lands, without its map.
+create or replace function public.runfast_save(p_token text, p_id uuid, p_run jsonb) returns void
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token); hit uuid; v_day date := (p_run->>'day')::date; tr jsonb := p_run->'track';
 begin
-  if p_day > current_date + 1 or p_day < current_date - 730 then raise exception 'Pick a day in the last two years'; end if;
-  if (select count(*) from runfast.activities where person_id = me) >= 5000 then raise exception 'That is a lot of workouts. The log is full.'; end if;
-  insert into runfast.activities (id, person_id, sport, day, minutes, miles, effort, note, private)
-  values (p_id, me, p_sport, p_day, p_minutes, p_miles, p_effort, nullif(left(trim(p_note), 280), ''), coalesce(p_private, false))
-  on conflict (id) do update set sport = excluded.sport, day = excluded.day, minutes = excluded.minutes, miles = excluded.miles,
-    effort = excluded.effort, note = excluded.note, private = excluded.private
+  if v_day > current_date + 1 or v_day < current_date - 3653 then raise exception 'Pick a day in the last ten years'; end if;
+  if (select count(*) from runfast.activities where person_id = me) >= 5000 then raise exception 'That is a lot of runs. The log is full.'; end if;
+  insert into runfast.activities (id, person_id, sport, day, minutes, miles, effort, note, private, title, started_at, elapsed, gain, high, steps, bests, mini, mine)
+  values (p_id, me, 'run', v_day, (p_run->>'minutes')::numeric, (p_run->>'miles')::numeric, (p_run->>'effort')::int, nullif(left(trim(p_run->>'note'), 280), ''), coalesce((p_run->>'private')::boolean, false),
+    nullif(left(trim(p_run->>'title'), 60), ''), (p_run->>'started')::timestamptz, (p_run->>'elapsed')::int, (p_run->>'gain')::int, (p_run->>'high')::int, (p_run->>'steps')::int,
+    nullif(p_run->'bests', 'null'), nullif(p_run->>'mini', ''), nullif(p_run->>'mine', ''))
+  on conflict (id) do update set day = excluded.day, minutes = excluded.minutes, miles = excluded.miles, effort = excluded.effort, note = excluded.note, private = excluded.private,
+    title = excluded.title, started_at = excluded.started_at, elapsed = excluded.elapsed, gain = excluded.gain, high = excluded.high, steps = excluded.steps, bests = excluded.bests, mini = coalesce(excluded.mini, runfast.activities.mini), mine = coalesce(excluded.mine, runfast.activities.mine)
     where runfast.activities.person_id = me
-  returning * into a;
-  if a.id is null then raise exception 'not yours'; end if;
-  return runfast.act_json(a);
+  returning id into hit;
+  if hit is null then raise exception 'not yours'; end if;
+  if jsonb_typeof(tr) = 'object' and length(tr::text) <= 250000 and pg_total_relation_size('runfast.tracks') < 80 * 1024 * 1024 then
+    insert into runfast.tracks (activity_id, data) values (p_id, tr) on conflict (activity_id) do update set data = excluded.data;
+  end if;
+end $$;
+
+-- One run with its map, splits and charts. A friend gets the shared route: nothing near where it started or ended.
+create or replace function public.runfast_run(p_token text, p_id uuid) returns jsonb
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token); a runfast.activities; tr jsonb;
+begin
+  if not runfast.can_see(p_id, me) then raise exception 'That run is gone, or only they can see it'; end if;
+  select * into a from runfast.activities where id = p_id;
+  select data into tr from runfast.tracks where activity_id = p_id;
+  if a.person_id <> me then tr := tr - 'line' - 'marks'; end if;
+  return runfast.act_json(a, me) || jsonb_build_object('track', tr, 'person', (select runfast.person_json(p) from runfast.people p where p.id = a.person_id));
 end $$;
 
 create or replace function public.runfast_delete(p_token text, p_id uuid) returns void
@@ -466,3 +500,15 @@ do $$ declare f record; begin
     if f.nspname = 'public' then execute format('grant execute on function %s to anon, authenticated', f.sig); end if;
   end loop;
 end $$;
+
+-- For Lenny only (service_role): notes waiting on Dixon, so he can be told. Named without the underscore on purpose:
+-- the loop above opens every public.runfast_* function to the app, and this one must never be. ZZ people are the tests.
+create or replace function public.runfastdesk() returns jsonb
+language sql security definer set search_path = runfast, public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('n', n.n, 'who', p.name, 'place', n.place, 'words', left(n.words, 300), 'answer', left(n.answer, 300),
+    'at', case when n.answer is null then n.created_at else n.seen_at end, 'error', n.info ? 'error') order by n.n), '[]')
+    from runfast.notes n join runfast.people p on p.id = n.person_id
+   where n.stage = 'sent' and p.name not like 'ZZ%';
+$$;
+revoke all on function public.runfastdesk() from public, anon, authenticated;
+grant execute on function public.runfastdesk() to service_role;

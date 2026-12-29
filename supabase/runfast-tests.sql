@@ -12,9 +12,23 @@ begin
   perform runfast_join(tb, lower(crew->>'code')); perform runfast_join(tb, crew->>'code');
   assert (runfast_home(tb, null, t)->'crew'->>'size')::int = 2, 'joining twice is one member';
 
-  perform runfast_save(ta, act, 'run', t, 30, 2.5, 5, ' hi ', false);
-  perform runfast_save(ta, act, 'run', t, 31, 2.5, 5, 'hi', false);
-  perform runfast_save(ta, priv, 'gym', t, 40, null, null, null, true);
+  perform runfast_save(ta, act, jsonb_build_object('day', t, 'minutes', 30, 'miles', 2.5, 'effort', 5, 'note', ' hi ', 'private', false));
+  perform runfast_save(ta, act, jsonb_build_object('day', t, 'minutes', 31.7, 'miles', 2.5, 'effort', 5, 'note', 'hi', 'private', false, 'title', '5k', 'started', now(), 'elapsed', 2000, 'gain', 14, 'high', 106, 'steps', null, 'bests', '{"1mi":600}'::jsonb, 'mini', 'M1 2L3 4', 'mine', 'M9 9L3 4',
+    'track', '{"line":[[[1,2],[3,4]]],"marks":{"1mi":[1,2]},"shared":{"line":[],"marks":{}},"series":[],"splits":[]}'::jsonb));
+  perform runfast_save(ta, priv, jsonb_build_object('day', t, 'minutes', 40, 'miles', 3, 'effort', null, 'note', null, 'private', true, 'bests', null, 'mini', null));
+  -- maps: mine whole, a friend's without the home end, a stranger's not at all, and an edit keeps the map
+  assert runfast_run(ta, act)->'track' ? 'line' and runfast_run(ta, act)->>'title' = '5k', 'I get my whole route';
+  perform runfast_save(ta, act, jsonb_build_object('day', t, 'minutes', 31, 'miles', 2.5, 'effort', 5, 'note', 'hi', 'private', false));
+  assert runfast_run(ta, act)->'track' ? 'line', 'an edit keeps the map';
+  assert not (runfast_run(tb, act)->'track' ? 'line') and not (runfast_run(tb, act)->'track' ? 'marks') and runfast_run(tb, act)->'track' ? 'shared', 'a friend never gets the whole route';
+  assert runfast_run(ta, act)->>'mini' = 'M9 9L3 4' and runfast_run(tb, act)->>'mini' = 'M1 2L3 4' and runfast_home(tb, null, t)::text not like '%M9 9%' and runfast_person(tb, ida)::text not like '%M9 9%', 'the whole shape is mine only, and an edit keeps both';
+  ok := false; begin perform runfast_run(tx, act); exception when others then ok := true; end; assert ok, 'a stranger gets no run';
+  ok := false; begin perform runfast_run(tb, priv); exception when others then ok := true; end; assert ok, 'nor a friend a private one';
+  assert not has_table_privilege('anon', 'runfast.tracks', 'select') and not has_table_privilege('authenticated', 'runfast.tracks', 'select'), 'maps table is closed';
+  ok := false; begin perform runfast_update_me(ta, 'ZZTest A', null, 'https://x.test/a.jpg'); exception when others then ok := true; end; assert ok, 'a photo is a photo, never a link';
+  perform runfast_update_me(ta, 'ZZTest A', null, 'data:image/jpeg;base64,AAAA'); perform runfast_update_me(ta, 'ZZTest A', null, null);
+  assert runfast_home(tb, null, t)::text like '%base64,AAAA%', 'a photo stays through a rename and friends see it';
+
   assert jsonb_array_length(runfast_home(ta, null, t)->'activities') = 2, 'I see both of mine, retried save lands once';
   assert jsonb_array_length(runfast_home(tb, null, t)->'activities') = 1, 'friend never sees the private one';
   assert jsonb_array_length(runfast_person(tb, ida)->'activities') = 1, 'nor on my page';
@@ -23,7 +37,7 @@ begin
   ok := false; begin perform runfast_person(tx, ida); exception when others then ok := true; end; assert ok, 'stranger blocked from my page';
   ok := false; begin perform runfast_cheer(tx, act, true); exception when others then ok := true; end; assert ok, 'stranger cannot cheer';
   ok := false; begin perform runfast_comment(tb, priv, 'x'); exception when others then ok := true; end; assert ok, 'friend cannot comment on private';
-  ok := false; begin perform runfast_save(tb, act, 'run', t, 5, null, null, null, false); exception when others then ok := true; end; assert ok, 'friend cannot edit mine';
+  ok := false; begin perform runfast_save(tb, act, jsonb_build_object('day', t, 'minutes', 5, 'miles', 1)); exception when others then ok := true; end; assert ok, 'friend cannot edit mine';
   perform runfast_delete(tb, act);
   assert exists (select 1 from runfast.activities where id = act and minutes = 31), 'friend cannot delete mine';
   ok := false; begin perform runfast_home('0123456789012345678901234567', null, t); exception when others then ok := true; end; assert ok, 'bad token refused';
@@ -66,6 +80,9 @@ begin
   ok := false; begin perform runfast_note_send(tb, priv, 'changed', 'Crew page', '{}'); exception when others then ok := true; end; assert ok, 'words are locked once started, a retry is not an error';
   ok := false; begin perform runfast_note_remove(tb, priv); exception when others then ok := true; end; assert ok, 'and it cannot be pulled out';
   assert not has_table_privilege('anon', 'runfast.notes', 'select'), 'notes table is closed';
+  assert not has_function_privilege('anon', 'public.runfastdesk()', 'execute') and not has_function_privilege('authenticated', 'public.runfastdesk()', 'execute')
+    and has_function_privilege('service_role', 'public.runfastdesk()', 'execute'), 'only the server key reads everyone''s notes';
+  assert jsonb_typeof(runfastdesk()) = 'array', 'and it answers';
 
   perform runfast_leave(tb, (crew->>'id')::uuid);
   ok := false; begin perform runfast_person(tb, ida); exception when others then ok := true; end; assert ok, 'leaving closes the door';

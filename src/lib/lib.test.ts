@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { addDays, addMonths, dayLabel, weekStart, weekday } from './dates';
-import { bests, monthCompare, paceText, standings, streak, total, weekHit, weekPart } from './stats';
+import { bests, clock, down1, effortSum, fastest, medals, monthCompare, paceText, runStreak, standings, streak, total, weekHit, weekPart } from './stats';
 import { lane, laneAt } from './track';
 import type { Activity, Goal } from './types';
 
 let n = 0;
-const act = (day: string, o: Partial<Activity> = {}): Activity => ({ id: `a${n++}`, who: 'k', sport: 'run', day, minutes: 30, miles: null, effort: null, note: null, private: false, at: day + 'T12:00:00Z', cheers: [], comments: [], ...o });
-const goal = (o: Partial<Goal> = {}): Goal => ({ id: 'g', metric: 'times', sport: null, target: 3, started: '2026-01-01', ended: null, ...o });
+const act = (day: string, o: Partial<Activity> = {}): Activity => ({ id: `a${n++}`, who: 'k', day, minutes: 30, miles: null, effort: null, note: null, private: false, title: null, started: null, elapsed: null, gain: null, high: null, steps: null, bests: null, mini: null, at: day + 'T12:00:00Z', cheers: [], comments: [], ...o });
+const goal = (o: Partial<Goal> = {}): Goal => ({ id: 'g', metric: 'times', target: 3, started: '2026-01-01', ended: null, ...o });
 
 describe('dates', () => {
   it('weeks start Monday, across a year and a clock change', () => {
@@ -25,7 +25,7 @@ describe('goals', () => {
     expect(weekHit([goal()], [...week.slice(0, 2), act('2026-12-28')], '2026-12-21')).toBe(false);
   });
   it('two goals share the lane, and extra on one never covers the other', () => {
-    const g = [goal(), goal({ id: 'm', metric: 'miles', sport: 'run', target: 10 })];
+    const g = [goal(), goal({ id: 'm', metric: 'miles', target: 10 })];
     expect(weekPart(g, week, '2026-12-21')).toBe(0.5);
     expect(weekHit(g, [...week, act('2026-12-22')], '2026-12-21')).toBe(false);
   });
@@ -52,12 +52,24 @@ describe('numbers', () => {
     expect([b.longest?.miles, b.fastest?.minutes]).toEqual([3, 9]);
     expect(bests([]).longest).toBeNull();
   });
-  it('a private workout never moves a shared challenge', () => {
+  it('a private run never moves a shared challenge', () => {
     const p = [{ id: 'k', name: 'K', color: '#000000', goals: [] }, { id: 'm', name: 'M', color: '#000000', goals: [] }];
-    const c = { id: 'c', by: 'k', name: '', kind: 'together' as const, metric: 'miles' as const, sport: null, target: 10, starts: '2026-12-01', ends: '2026-12-31' };
+    const c = { id: 'c', by: 'k', name: '', kind: 'together' as const, metric: 'miles' as const, target: 10, starts: '2026-12-01', ends: '2026-12-31' };
     const s = standings(c, p, [act('2026-12-02', { miles: 2 }), act('2026-12-02', { miles: 5, private: true }), act('2026-12-02', { who: 'm', miles: 3 }), act('2026-11-30', { miles: 9 })]);
     expect([s.sum, s.rows[0].p.id]).toEqual([5, 'm']);
   });
+});
+describe('the You page', () => {
+  it('never rounds a goal up to done', () => { expect([down1(9.96), down1(10), down1(0.3), clock(28.7), clock(125.5)]).toEqual([9.9, 10, 0.3, '28:42', '2:05:30']); });
+  it('counts weeks in a row, and this week cannot break it', () => {
+    const l = [act('2026-12-15'), act('2026-12-22')]; expect(runStreak(l, '2026-12-29')).toBe(2); expect(runStreak([...l, act('2026-12-28')], '2026-12-29')).toBe(3); expect(runStreak(l, '2027-01-05')).toBe(0);
+  });
+  it('typed runs count for a distance they really cover, GPS runs only for what was measured', () => {
+    const l = [act('2026-01-01', { miles: 3.1, minutes: 31 }), act('2026-02-01', { miles: 3.23, minutes: 35.1, bests: { '5k': 1614 } }), act('2026-03-01', { miles: 3.11, minutes: 20, bests: {} }), act('2026-04-01', { miles: 6, minutes: 50 })];
+    expect(fastest(l, '5k', 5000).map(b => b.a.day)).toEqual(['2026-02-01', '2026-01-01']);
+    expect(medals(l, l[1].id)[0]).toMatchObject({ key: '5k', place: 1, of: 2 }); expect(medals(l, l[0].id)[0].place).toBe(2);
+  });
+  it('a hard run counts for more than an easy one', () => { const d = '2026-12-28'; expect(effortSum([act(d, { effort: 9 })], d, d)).toBeGreaterThan(effortSum([act(d, { effort: 3 })], d, d) * 3); expect(effortSum([act('2026-12-27')], d, d)).toBe(0); });
 });
 describe('the track', () => {
   const l = lane(320, 380, 10, 0, 18);
