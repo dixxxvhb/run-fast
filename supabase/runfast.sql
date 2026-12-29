@@ -1,0 +1,407 @@
+-- Run Fast: a small group's workouts, goals and challenges. Lives inside figgg's Supabase project in its own
+-- `runfast` schema (never exposed to PostgREST). The app reaches it only through public.runfast_* security-definer
+-- functions that take the caller's secret device token. Never add tables to figgg's public schema.
+
+create schema if not exists runfast;
+create extension if not exists pgcrypto with schema extensions;
+
+create table if not exists runfast.people (
+  id uuid primary key default gen_random_uuid(),
+  name text not null check (length(name) between 1 and 24),
+  color text not null check (color ~ '^#[0-9A-Fa-f]{6}$'),
+  created_at timestamptz not null default now(),
+  last_seen timestamptz not null default now()
+);
+create table if not exists runfast.tokens (
+  token_hash text primary key,
+  person_id uuid not null references runfast.people(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+create table if not exists runfast.link_codes (
+  code text primary key,
+  person_id uuid not null references runfast.people(id) on delete cascade,
+  expires_at timestamptz not null
+);
+create table if not exists runfast.crews (
+  id uuid primary key default gen_random_uuid(),
+  name text not null check (length(name) between 1 and 30),
+  code text not null unique,
+  created_at timestamptz not null default now()
+);
+create table if not exists runfast.members (
+  crew_id uuid not null references runfast.crews(id) on delete cascade,
+  person_id uuid not null references runfast.people(id) on delete cascade,
+  joined_at timestamptz not null default clock_timestamp(),
+  primary key (crew_id, person_id)
+);
+create index if not exists members_person_idx on runfast.members (person_id);
+create table if not exists runfast.activities (
+  id uuid primary key,
+  person_id uuid not null references runfast.people(id) on delete cascade,
+  sport text not null check (sport in ('run','walk','gym','yoga','pilates','dance','bike','hike','swim','other')),
+  day date not null,
+  minutes int not null check (minutes between 1 and 1440),
+  miles numeric(6,2) check (miles is null or (miles > 0 and miles <= 300)),
+  effort int check (effort between 1 and 10),
+  note text check (length(note) <= 280),
+  private boolean not null default false,
+  created_at timestamptz not null default now()
+);
+create index if not exists activities_person_day_idx on runfast.activities (person_id, day);
+create table if not exists runfast.cheers (
+  activity_id uuid not null references runfast.activities(id) on delete cascade,
+  person_id uuid not null references runfast.people(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (activity_id, person_id)
+);
+create table if not exists runfast.comments (
+  id uuid primary key default gen_random_uuid(),
+  activity_id uuid not null references runfast.activities(id) on delete cascade,
+  person_id uuid not null references runfast.people(id) on delete cascade,
+  body text not null check (length(body) between 1 and 280),
+  created_at timestamptz not null default now()
+);
+create index if not exists comments_activity_idx on runfast.comments (activity_id);
+-- A weekly goal. Changing one ends the old row, so a past week keeps the goal it was run under.
+create table if not exists runfast.goals (
+  id uuid primary key default gen_random_uuid(),
+  person_id uuid not null references runfast.people(id) on delete cascade,
+  metric text not null check (metric in ('times','minutes','miles')),
+  sport text check (sport in ('run','walk','gym','yoga','pilates','dance','bike','hike','swim','other')),
+  target numeric(7,1) not null check (target > 0 and target <= 10000),
+  started_on date not null,
+  ended_on date
+);
+create index if not exists goals_person_idx on runfast.goals (person_id);
+create table if not exists runfast.challenges (
+  id uuid primary key default gen_random_uuid(),
+  crew_id uuid not null references runfast.crews(id) on delete cascade,
+  created_by uuid references runfast.people(id) on delete set null,
+  name text not null check (length(name) between 1 and 40),
+  kind text not null check (kind in ('together','most')),
+  metric text not null check (metric in ('times','minutes','miles')),
+  sport text check (sport in ('run','walk','gym','yoga','pilates','dance','bike','hike','swim','other')),
+  target numeric(8,1) check (target > 0),
+  starts date not null,
+  ends date not null,
+  created_at timestamptz not null default now(),
+  check (ends >= starts and ends - starts <= 62),
+  check (kind = 'most' or target is not null)
+);
+create index if not exists challenges_crew_idx on runfast.challenges (crew_id);
+
+revoke all on schema runfast from public, anon, authenticated;
+revoke all on all tables in schema runfast from public, anon, authenticated;
+
+-- ---------- helpers ----------
+create or replace function runfast.who(p_token text) returns uuid
+language plpgsql security definer set search_path = runfast, extensions, public as $$
+declare v uuid;
+begin
+  if p_token is null or length(p_token) < 20 then raise exception 'not signed in'; end if;
+  select person_id into v from runfast.tokens where token_hash = encode(extensions.digest(p_token, 'sha256'), 'hex');
+  if v is null then raise exception 'not signed in'; end if;
+  update runfast.people set last_seen = now() where id = v and last_seen < now() - interval '5 minutes';
+  return v;
+end $$;
+
+create or replace function runfast.new_token(p_person uuid) returns text
+language plpgsql security definer set search_path = runfast, extensions, public as $$
+declare tok text := encode(extensions.gen_random_bytes(24), 'hex');
+begin
+  insert into runfast.tokens (token_hash, person_id) values (encode(extensions.digest(tok, 'sha256'), 'hex'), p_person);
+  return tok;
+end $$;
+
+create or replace function runfast.rand_code() returns text
+language sql volatile set search_path = extensions, public as $$
+  select string_agg(substr('ABCDEFGHJKLMNPQRSTUVWXYZ23456789', 1 + (get_byte(extensions.gen_random_bytes(1), 0) % 32), 1), '') from generate_series(1, 6)
+$$;
+
+create or replace function runfast.is_member(p_crew uuid, p_person uuid) returns boolean
+language sql stable security definer set search_path = runfast as $$
+  select exists (select 1 from runfast.members where crew_id = p_crew and person_id = p_person)
+$$;
+
+create or replace function runfast.share_crew(a uuid, b uuid) returns boolean
+language sql stable security definer set search_path = runfast as $$
+  select a = b or exists (select 1 from runfast.members x join runfast.members y on x.crew_id = y.crew_id where x.person_id = a and y.person_id = b)
+$$;
+
+create or replace function runfast.can_see(p_act uuid, p_me uuid) returns boolean
+language sql stable security definer set search_path = runfast as $$
+  select exists (select 1 from runfast.activities a where a.id = p_act
+    and (a.person_id = p_me or (not a.private and runfast.share_crew(a.person_id, p_me))))
+$$;
+
+-- The phone's own date, kept honest to a day either side of the server's.
+create or replace function runfast.today(p date) returns date
+language sql stable as $$ select greatest(least(coalesce(p, current_date), current_date + 1), current_date - 1) $$;
+
+create or replace function runfast.person_json(p runfast.people) returns jsonb
+language sql stable as $$ select jsonb_build_object('id', p.id, 'name', p.name, 'color', p.color) $$;
+
+create or replace function runfast.act_json(a runfast.activities) returns jsonb
+language sql stable security definer set search_path = runfast as $$
+  select jsonb_build_object('id', a.id, 'who', a.person_id, 'sport', a.sport, 'day', a.day, 'minutes', a.minutes, 'miles', a.miles,
+    'effort', a.effort, 'note', a.note, 'private', a.private, 'at', a.created_at,
+    'cheers', (select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name) order by c.created_at), '[]')
+                 from runfast.cheers c join runfast.people p on p.id = c.person_id where c.activity_id = a.id),
+    'comments', (select coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'who', p.id, 'name', p.name, 'body', c.body, 'at', c.created_at) order by c.created_at), '[]')
+                 from runfast.comments c join runfast.people p on p.id = c.person_id where c.activity_id = a.id))
+$$;
+
+create or replace function runfast.goal_json(g runfast.goals) returns jsonb
+language sql stable as $$
+  select jsonb_build_object('id', g.id, 'metric', g.metric, 'sport', g.sport, 'target', g.target, 'started', g.started_on, 'ended', g.ended_on)
+$$;
+
+create or replace function runfast.crew_json(c runfast.crews) returns jsonb
+language sql stable security definer set search_path = runfast as $$
+  select jsonb_build_object('id', c.id, 'name', c.name, 'code', c.code,
+    'size', (select count(*) from runfast.members m where m.crew_id = c.id))
+$$;
+
+-- ---------- signing in ----------
+create or replace function public.runfast_signup(p_name text, p_color text, p_times int, p_today date) returns jsonb
+language plpgsql security definer set search_path = runfast, extensions, public as $$
+declare p runfast.people;
+begin
+  if (select count(*) from runfast.people) >= 100 then raise exception 'Run Fast is full right now'; end if;
+  if coalesce(trim(p_name), '') = '' then raise exception 'Add your name first'; end if;
+  insert into runfast.people (name, color) values (left(trim(p_name), 24), p_color) returning * into p;
+  insert into runfast.goals (person_id, metric, target, started_on)
+    values (p.id, 'times', greatest(1, least(14, coalesce(p_times, 3))), runfast.today(p_today));
+  return jsonb_build_object('token', runfast.new_token(p.id), 'me', runfast.person_json(p));
+end $$;
+
+create or replace function public.runfast_link_code(p_token text) returns text
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token); c text;
+begin
+  delete from runfast.link_codes where expires_at < now() or person_id = me;
+  loop c := runfast.rand_code(); exit when not exists (select 1 from runfast.link_codes where code = c); end loop;
+  insert into runfast.link_codes (code, person_id, expires_at) values (c, me, now() + interval '30 minutes');
+  return c;
+end $$;
+
+create or replace function public.runfast_redeem_code(p_code text) returns jsonb
+language plpgsql security definer set search_path = runfast, public as $$
+declare v uuid;
+begin
+  delete from runfast.link_codes where code = upper(trim(p_code)) and expires_at > now() returning person_id into v;
+  if v is null then perform pg_sleep(1); raise exception 'That code did not work. Codes last 30 minutes.'; end if;
+  return jsonb_build_object('token', runfast.new_token(v));
+end $$;
+
+create or replace function public.runfast_update_me(p_token text, p_name text, p_color text) returns jsonb
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token); p runfast.people;
+begin
+  update runfast.people set name = coalesce(nullif(left(trim(p_name), 24), ''), name), color = coalesce(nullif(p_color, ''), color)
+   where id = me returning * into p;
+  return runfast.person_json(p);
+end $$;
+
+create or replace function public.runfast_delete_me(p_token text) returns void
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token);
+begin
+  delete from runfast.people where id = me;
+  delete from runfast.crews c where not exists (select 1 from runfast.members m where m.crew_id = c.id);
+end $$;
+
+-- ---------- crews ----------
+create or replace function public.runfast_crew_new(p_token text, p_name text) returns jsonb
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token); c runfast.crews; k text;
+begin
+  if (select count(*) from runfast.crews) >= 60 then raise exception 'Run Fast is full right now'; end if;
+  if (select count(*) from runfast.members where person_id = me) >= 6 then raise exception 'Six crews is the most'; end if;
+  loop k := runfast.rand_code(); exit when not exists (select 1 from runfast.crews where code = k); end loop;
+  insert into runfast.crews (name, code) values (left(coalesce(nullif(trim(p_name), ''), 'Our crew'), 30), k) returning * into c;
+  insert into runfast.members (crew_id, person_id) values (c.id, me);
+  return runfast.crew_json(c);
+end $$;
+
+create or replace function public.runfast_peek(p_code text) returns jsonb
+language plpgsql security definer set search_path = runfast, public as $$
+declare c runfast.crews;
+begin
+  select * into c from runfast.crews where code = upper(trim(p_code));
+  if c.id is null then perform pg_sleep(1); raise exception 'That invite did not match a crew'; end if;
+  return jsonb_build_object('name', c.name, 'people', (select coalesce(jsonb_agg(runfast.person_json(p) order by m.joined_at), '[]')
+    from runfast.members m join runfast.people p on p.id = m.person_id where m.crew_id = c.id));
+end $$;
+
+create or replace function public.runfast_join(p_token text, p_code text) returns jsonb
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token); c runfast.crews;
+begin
+  select * into c from runfast.crews where code = upper(trim(p_code)) for update;
+  if c.id is null then perform pg_sleep(1); raise exception 'That invite did not match a crew'; end if;
+  if not runfast.is_member(c.id, me) then
+    if (select count(*) from runfast.members where crew_id = c.id) >= 10 then raise exception 'That crew is full (10 people)'; end if;
+    insert into runfast.members (crew_id, person_id) values (c.id, me);
+  end if;
+  return runfast.crew_json(c);
+end $$;
+
+create or replace function public.runfast_crew_rename(p_token text, p_crew uuid, p_name text) returns jsonb
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token); c runfast.crews;
+begin
+  if not runfast.is_member(p_crew, me) then raise exception 'not in this crew'; end if;
+  update runfast.crews set name = coalesce(nullif(left(trim(p_name), 30), ''), name) where id = p_crew returning * into c;
+  return runfast.crew_json(c);
+end $$;
+
+create or replace function public.runfast_leave(p_token text, p_crew uuid) returns void
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token);
+begin
+  delete from runfast.members where crew_id = p_crew and person_id = me;
+  delete from runfast.crews c where c.id = p_crew and not exists (select 1 from runfast.members m where m.crew_id = c.id);
+end $$;
+
+-- ---------- reading ----------
+create or replace function public.runfast_home(p_token text, p_crew uuid, p_today date) returns jsonb
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token); p runfast.people; c runfast.crews; t date := runfast.today(p_today); since date;
+begin
+  select * into p from runfast.people where id = me;
+  select cr.* into c from runfast.crews cr join runfast.members m on m.crew_id = cr.id and m.person_id = me
+   order by (cr.id = p_crew) desc nulls last, m.joined_at desc limit 1;
+  since := least(date_trunc('month', t)::date, date_trunc('week', t)::date, t - 13,
+    (select min(starts) from runfast.challenges where crew_id = c.id and ends >= t - 7));
+  return jsonb_build_object(
+    'me', runfast.person_json(p),
+    'crews', (select coalesce(jsonb_agg(runfast.crew_json(cr) order by m.joined_at), '[]')
+                from runfast.crews cr join runfast.members m on m.crew_id = cr.id and m.person_id = me),
+    'crew', case when c.id is null then null else runfast.crew_json(c) end,
+    'people', (select coalesce(jsonb_agg(runfast.person_json(x) || jsonb_build_object('goals',
+                  (select coalesce(jsonb_agg(runfast.goal_json(g) order by g.started_on, g.id), '[]') from runfast.goals g
+                    where g.person_id = x.id and (g.ended_on is null or g.ended_on >= since))) order by (x.id <> me), x.created_at), '[]')
+                from runfast.people x where x.id = me or exists (select 1 from runfast.members m where m.crew_id = c.id and m.person_id = x.id)),
+    'activities', (select coalesce(jsonb_agg(runfast.act_json(a) order by a.day desc, a.created_at desc), '[]') from runfast.activities a
+                where a.day >= since and (a.person_id = me
+                   or (not a.private and exists (select 1 from runfast.members m where m.crew_id = c.id and m.person_id = a.person_id)))),
+    'challenges', (select coalesce(jsonb_agg(jsonb_build_object('id', h.id, 'by', h.created_by, 'name', h.name, 'kind', h.kind, 'metric', h.metric,
+                  'sport', h.sport, 'target', h.target, 'starts', h.starts, 'ends', h.ends) order by h.ends, h.created_at), '[]')
+                from runfast.challenges h where h.crew_id = c.id and h.ends >= t - 7)
+  );
+end $$;
+
+create or replace function public.runfast_person(p_token text, p_person uuid) returns jsonb
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token); p runfast.people;
+begin
+  if not runfast.share_crew(p_person, me) then raise exception 'not in your crew'; end if;
+  select * into p from runfast.people where id = p_person;
+  return runfast.person_json(p) || jsonb_build_object(
+    'goals', (select coalesce(jsonb_agg(runfast.goal_json(g) order by g.started_on, g.id), '[]') from runfast.goals g where g.person_id = p.id),
+    'activities', (select coalesce(jsonb_agg(runfast.act_json(a) order by a.day desc, a.created_at desc), '[]') from runfast.activities a
+                    where a.person_id = p.id and (p.id = me or not a.private)));
+end $$;
+
+-- ---------- logging ----------
+-- Safe to repeat: the phone makes the id, so a save retried on bad signal lands once. Also edits, and undoes a delete.
+create or replace function public.runfast_save(p_token text, p_id uuid, p_sport text, p_day date, p_minutes int, p_miles numeric, p_effort int, p_note text, p_private boolean)
+returns jsonb language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token); a runfast.activities;
+begin
+  if p_day > current_date + 1 or p_day < current_date - 730 then raise exception 'Pick a day in the last two years'; end if;
+  if (select count(*) from runfast.activities where person_id = me) >= 5000 then raise exception 'That is a lot of workouts. The log is full.'; end if;
+  insert into runfast.activities (id, person_id, sport, day, minutes, miles, effort, note, private)
+  values (p_id, me, p_sport, p_day, p_minutes, p_miles, p_effort, nullif(left(trim(p_note), 280), ''), coalesce(p_private, false))
+  on conflict (id) do update set sport = excluded.sport, day = excluded.day, minutes = excluded.minutes, miles = excluded.miles,
+    effort = excluded.effort, note = excluded.note, private = excluded.private
+    where runfast.activities.person_id = me
+  returning * into a;
+  if a.id is null then raise exception 'not yours'; end if;
+  return runfast.act_json(a);
+end $$;
+
+create or replace function public.runfast_delete(p_token text, p_id uuid) returns void
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token);
+begin delete from runfast.activities where id = p_id and person_id = me; end $$;
+
+create or replace function public.runfast_cheer(p_token text, p_id uuid, p_on boolean) returns void
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token);
+begin
+  if not runfast.can_see(p_id, me) then raise exception 'not in your crew'; end if;
+  if p_on then insert into runfast.cheers (activity_id, person_id) values (p_id, me) on conflict do nothing;
+  else delete from runfast.cheers where activity_id = p_id and person_id = me; end if;
+end $$;
+
+create or replace function public.runfast_comment(p_token text, p_id uuid, p_body text) returns void
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token);
+begin
+  if not runfast.can_see(p_id, me) then raise exception 'not in your crew'; end if;
+  if (select count(*) from runfast.comments where activity_id = p_id) >= 100 then raise exception 'That is plenty of comments'; end if;
+  insert into runfast.comments (activity_id, person_id, body) values (p_id, me, left(trim(p_body), 280));
+end $$;
+
+create or replace function public.runfast_comment_delete(p_token text, p_id uuid) returns void
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token);
+begin delete from runfast.comments where id = p_id and person_id = me; end $$;
+
+-- ---------- goals ----------
+create or replace function public.runfast_goal_set(p_token text, p_id uuid, p_metric text, p_sport text, p_target numeric, p_today date) returns void
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token); t date := runfast.today(p_today); g runfast.goals;
+begin
+  if p_id is not null then
+    select * into g from runfast.goals where id = p_id and person_id = me and ended_on is null;
+    if g.id is null then raise exception 'That goal is gone'; end if;
+    if g.started_on >= date_trunc('week', t)::date then
+      update runfast.goals set metric = p_metric, sport = p_sport, target = p_target where id = g.id;
+      return;
+    end if;
+    update runfast.goals set ended_on = t where id = g.id;
+  elsif (select count(*) from runfast.goals where person_id = me and ended_on is null) >= 3 then
+    raise exception 'Three goals is the most';
+  end if;
+  insert into runfast.goals (person_id, metric, sport, target, started_on) values (me, p_metric, p_sport, p_target, t);
+end $$;
+
+create or replace function public.runfast_goal_end(p_token text, p_id uuid, p_today date) returns void
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token);
+begin
+  if (select count(*) from runfast.goals where person_id = me and ended_on is null) <= 1 then raise exception 'Keep one goal so your lane has somewhere to go'; end if;
+  update runfast.goals set ended_on = runfast.today(p_today) where id = p_id and person_id = me and ended_on is null;
+end $$;
+
+-- ---------- challenges ----------
+create or replace function public.runfast_challenge_new(p_token text, p_crew uuid, p_name text, p_kind text, p_metric text, p_sport text, p_target numeric, p_starts date, p_ends date)
+returns void language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token);
+begin
+  if not runfast.is_member(p_crew, me) then raise exception 'not in this crew'; end if;
+  if p_starts < current_date - 31 or p_ends < current_date - 1 then raise exception 'Pick an end date that is still ahead'; end if;
+  if (select count(*) from runfast.challenges where crew_id = p_crew and ends >= current_date) >= 3 then raise exception 'Three challenges at once is the most'; end if;
+  insert into runfast.challenges (crew_id, created_by, name, kind, metric, sport, target, starts, ends)
+  values (p_crew, me, left(trim(p_name), 40), p_kind, p_metric, p_sport, case when p_kind = 'together' then p_target end, p_starts, p_ends);
+end $$;
+
+create or replace function public.runfast_challenge_delete(p_token text, p_id uuid) returns void
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token);
+begin
+  delete from runfast.challenges where id = p_id and created_by = me;
+  if not found then raise exception 'Only the person who started it can take it down'; end if;
+end $$;
+
+-- Only the public functions can be called from outside.
+do $$ declare f record; begin
+  for f in select p.oid::regprocedure as sig, n.nspname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname = 'runfast' or (n.nspname = 'public' and p.proname like 'runfast\_%') loop
+    execute format('revoke all on function %s from public, anon, authenticated', f.sig);
+    if f.nspname = 'public' then execute format('grant execute on function %s to anon, authenticated', f.sig); end if;
+  end loop;
+end $$;

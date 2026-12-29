@@ -1,0 +1,41 @@
+// Two people, start to finish, on a phone. Usage: node scripts/qa.mjs [url]. Always run clean-qa.mjs after.
+import { chromium } from 'playwright';
+import { mkdirSync } from 'node:fs';
+import assert from 'node:assert/strict';
+const base = process.argv[2] || 'http://localhost:5194/'; mkdirSync('shots', { recursive: true });
+const b = await chromium.launch({ channel: 'chrome' }), errors = [];
+const phone = async (scheme = 'light') => { const c = await b.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, colorScheme: scheme, permissions: ['clipboard-read', 'clipboard-write'] }); await c.addInitScript(() => { delete Navigator.prototype.share; }); const p = await c.newPage(); p.on('pageerror', e => errors.push(e.message)); return p; };
+const ok = m => console.log('ok  ' + m);
+const shot = async (p, n, full = false) => { await p.waitForTimeout(1500); await p.screenshot({ path: `shots/${n}.png`, fullPage: full }); };
+const log = async (p, sport, min, miles, more) => { await p.getByRole('button', { name: 'Add', exact: true }).click(); await p.getByRole('button', { name: sport, exact: true }).click(); if (min) await p.getByLabel('Minutes', { exact: true }).fill(String(min)); if (miles) await p.getByLabel('Miles', { exact: true }).fill(String(miles)); if (more) await more(); await p.getByRole('button', { name: 'Save', exact: true }).click(); await p.getByRole('dialog').waitFor({ state: 'detached' }); await p.waitForTimeout(900); };
+try {
+  const a = await phone(); await a.goto(base); await shot(a, '1-welcome');
+  await a.getByLabel('Your name').fill('ZZKay'); await a.getByLabel('Crew name').fill('Slow Pokes'); await a.getByRole('button', { name: 'Get started' }).click();
+  await a.getByRole('heading', { name: 'Slow Pokes' }).waitFor(); ok('signs up with a crew'); await shot(a, '2-first-look', true);
+  await a.getByRole('button', { name: 'Invite', exact: true }).click(); await a.waitForTimeout(300); const link = await a.evaluate(() => navigator.clipboard.readText()); assert.match(link, /#\/join\/[A-Z0-9]{6}$/);
+  const m = await phone('dark'); await m.goto(link.replace(/^https?:\/\/[^/]+\/(run-fast\/)?/, base)); await m.getByText("You're invited to Slow Pokes.").waitFor(); await shot(m, '3-invited');
+  await m.getByLabel('Your name').fill('ZZMike'); await m.getByRole('button', { name: 'Join Slow Pokes' }).click(); await m.getByRole('heading', { name: 'Slow Pokes' }).waitFor(); ok('friend joins from the link');
+  await a.getByRole('button', { name: 'Add', exact: true }).click(); await shot(a, '4-log'); await a.getByRole('button', { name: 'Close' }).click();
+  await log(a, 'Run', 28, 2.4, () => a.getByLabel('Note').fill('Legs felt great after the first mile')); await a.getByText('You ran').waitFor(); ok('logs a run');
+  await log(a, 'Yoga', 40, 0, () => a.getByLabel('Only I can see this').check());
+  await log(m, 'Run', 31, 3.1); await log(m, 'Gym', 45); await log(m, 'Walk', 25, 1.2);
+  await m.reload(); await m.getByText('ZZKay ran').waitFor(); assert.equal(await m.getByText('did yoga').count(), 0); ok('friend sees the run, never the private yoga');
+  await m.getByRole('article').filter({ hasText: 'ZZKay ran' }).getByRole('button', { name: 'Cheer', exact: true }).click(); await m.getByRole('button', { name: 'Cheered' }).waitFor();
+  const card = m.getByRole('article').filter({ hasText: 'ZZKay ran' }); await card.getByRole('button', { name: 'Comment' }).click(); await card.getByPlaceholder('Say something nice').fill('Beat me next time'); await card.getByRole('button', { name: 'Send' }).click(); await card.getByText('Beat me next time').waitFor(); ok('cheers and comments');
+  await a.getByRole('button', { name: 'Start one' }).click(); await a.getByRole('button', { name: 'Start it' }).click(); await a.getByText('6.7 of 40 miles together').waitFor(); ok('challenge adds up both of them'); await shot(a, '5-home', true); await m.reload(); await m.getByText('ZZKay ran').waitFor(); await shot(m, '6-home-dark', true);
+  await a.context().setOffline(true); await log(a, 'Walk', 20, 1); await a.getByText('Waiting for signal').waitFor(); await a.context().setOffline(false); await a.evaluate(() => dispatchEvent(new Event('online'))); await a.getByText('Waiting for signal').waitFor({ state: 'detached' }); await a.reload(); await a.getByText('You walked').waitFor(); ok('a workout saved with no signal arrives later');
+  await a.getByRole('article').filter({ hasText: 'You walked' }).getByRole('button', { name: 'Edit' }).click(); await a.getByRole('button', { name: 'Delete this workout' }).click(); await a.getByRole('button', { name: 'Undo' }).click(); await a.getByText('You walked').waitFor(); await a.waitForTimeout(900); await a.reload(); await a.getByText('You walked').waitFor(); ok('delete and undo');
+  await a.getByRole('button', { name: 'You', exact: true }).last().click(); await a.getByRole('button', { name: 'Change goals' }).click(); await a.getByRole('button', { name: 'Add a goal' }).click(); await a.getByRole('button', { name: 'Save goal' }).click(); await a.getByText('6 run miles a week').waitFor(); await a.getByRole('button', { name: 'Close' }).click(); ok('second goal'); await shot(a, '7-you', true);
+  await a.getByRole('button', { name: 'Settings' }).click(); await a.getByRole('button', { name: 'Get a code' }).click(); const code = (await a.locator('.code').textContent()).trim();
+  const a2 = await phone(); await a2.goto(base); await a2.getByRole('button', { name: 'I already have Run Fast' }).click(); await a2.getByLabel('Code').fill(code); await a2.getByRole('button', { name: "That's me" }).click(); await a2.getByRole('heading', { name: 'Slow Pokes' }).waitFor(); await a2.getByText('You ran').waitFor(); ok('second device is the same person');
+  for (const [p, n] of [[a, 'phone'], [m, 'dark phone']]) assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), n + ' scrolls sideways');
+  await a2.setViewportSize({ width: 320, height: 568 }); await a2.waitForTimeout(400); assert.ok(await a2.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'small phone scrolls sideways'); await shot(a2, '8-small'); ok('nothing runs off the side, down to 320 wide');
+  await a.getByRole('button', { name: 'Delete my account' }).click(); await a.getByRole('button', { name: /Yes, delete everything/ }).click(); await a.getByText('Your week, and your friends').waitFor(); await m.reload(); await m.getByText('ZZKay').first().waitFor({ state: 'detached', timeout: 10000 }); await m.getByText('You ran').waitFor(); ok('deleting an account takes their workouts with it');
+  // the Home Screen app: installable, asks an iPhone to install it, and opens with no signal
+  const man = await (await fetch(new URL('manifest.webmanifest', base))).json(); assert.equal(man.display, 'standalone'); for (const i of man.icons) assert.equal((await fetch(new URL(i.src, base))).status, 200);
+  await m.evaluate(() => navigator.serviceWorker.ready); await m.reload(); await m.getByText('You ran').waitFor(); await m.waitForTimeout(800); await m.context().setOffline(true); await m.reload(); await m.getByText('You ran').waitFor(); await m.context().setOffline(false); ok('opens with no signal, workouts and all');
+  const ic = await b.newContext({ viewport: { width: 390, height: 844 }, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1' }), i = await ic.newPage(); await i.goto(base);
+  await i.getByLabel('Your name').fill('ZZPhone'); await i.getByRole('button', { name: 'Get started' }).click(); await i.getByText('Put this on your Home Screen').waitFor(); await i.getByRole('button', { name: 'Get my code' }).click(); assert.match(await i.locator('.code').textContent(), /^[A-Z0-9]{6}$/); ok('an iPhone in Safari is walked through installing it');
+  assert.deepEqual(errors, []); console.log('ALL PASSED');
+} catch (e) { console.log('FAILED', e.message.slice(0, 1200)); for (const [i, c] of b.contexts().entries()) await c.pages()[0].screenshot({ path: `shots/fail-${i}.png` }).catch(() => {}); console.log('page errors', errors); process.exitCode = 1; }
+await b.close();
