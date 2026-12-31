@@ -15,3 +15,6 @@ Free stack: GitHub Pages plus an existing free Supabase project, walled into its
 - Maps: MapLibre with OpenFreeMap tiles (free, no key), loaded only on a run's page.
 - Notes: anyone can leave one from any screen. `node scripts/notes.mjs` lists them; `show`, `take`, `ask`, `live`, `aside` move them. Mark one live only after it is deployed.
 - Deploy: `bash scripts/deploy.sh` (tests, builds, pushes `gh-pages`).
+- The coach: `src/lib/coach.ts` builds a 5K or 10K plan and re-reads the runs really done to change what's next. It's a pure function of the plan (`runfast.plans`, one row a person) and the runs, so nothing it works out is stored. `cues()` is everything said during a run. Words: `coachText.ts` (written) and `voice-lines.json` (spoken).
+- The coach's voice: `scripts/voice.py` records `public/voice/1` with Kokoro on the PC. Phones keep those files forever, so a changed line means a new folder number in `voice.ts`, `voice.py`, and the last test in `coach.test.ts`.
+- `node scripts/qa-coach.mjs [url] [webkit]`: the coach end to end on a sped-up clock, then `clean-qa.mjs`. Friends see someone's race and date, never sick or hurt days; the SQL tests prove it.

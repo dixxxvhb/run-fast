@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Activity, Home as HomeData, PersonPage as PageData } from './lib/types';
-import { UNDO_MS, api, asActivity, binIt, byDay, flush, hold, Refused, store, token, unbin, waiting, withWaiting, type Draft } from './lib/api';
-import { today } from './lib/dates';
+import { UNDO_MS, api, asActivity, binIt, byDay, flush, hold, myLog, Refused, store, token, unbin, waiting, withWaiting, type Draft } from './lib/api';
+import { build, type Plan, type Planned } from './lib/coach';
+import { after, sessionName, size } from './lib/coachText';
+import { calDay, today } from './lib/dates';
+import { keepVoice } from './lib/voice';
+import { Coach } from './ui/Coach';
 import { partOfDay, runId } from './lib/gps';
 import { AddSheet, type Brought } from './ui/AddSheet';
 import { Record, clearRecording, recording } from './ui/Record';
@@ -14,7 +18,7 @@ import { PersonPage } from './ui/PersonPage';
 import { NewVersion, NoteBar, NoteCtx, NotesPage, Pen } from './ui/Notes';
 import { ChallengeSheet, CrewSheet, GoalSheet, MeSheet, forget } from './ui/Sheets';
 
-const readHash = () => { const [, kind, id] = location.hash.split('/'); return { notes: kind === 'notes', record: kind === 'record', run: kind === 'r' && id ? id : null, person: kind === 'p' && id ? id : null, join: kind === 'join' && id ? cleanCode(id) : null }; };
+const readHash = () => { const [, kind, id] = location.hash.split('/'); return { notes: kind === 'notes', coach: kind === 'coach', record: kind === 'record', guide: kind === 'record' && id ? id : null, run: kind === 'r' && id ? id : null, person: kind === 'p' && id ? id : null, join: kind === 'join' && id ? cleanCode(id) : null }; };
 const saved = <T,>(k: string): T | null => { try { return JSON.parse(store.get(k) || 'null'); } catch { return null; } };
 type Open = null | { fresh: Fresh } | 'add' | 'log' | 'goals' | 'crew' | 'challenge' | 'me' | Activity;
 
@@ -59,10 +63,11 @@ export default function App() {
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), toast.undo ? UNDO_MS : 3500); return () => clearTimeout(t); }, [toast]);
 
   if (!signed) return <Onboard joining={route.join} onDone={(crew, keep) => { store.put('crew', crew); if (!keep) history.replaceState(null, '', location.pathname); setRoute(readHash()); setSigned(true); }} />;
-  if (d && route.record) return <Record onLeave={() => { location.hash = ''; }} onDone={data => void (async () => { const id = await runId(d.me.id, data.started); location.hash = ''; setTimeout(() => setOpen({ fresh: { id, name: '', data, rec: true } }), 60); })()} />;
+  const seenActs = d ? withWaiting(d.activities, d.me.id) : [], plan = d?.plan ?? null, runs = d ? myLog(d.log ?? [], seenActs, d.me.id) : [], coach = plan ? build(plan, runs, now) : null;
+  if (d && route.record) { const s = coach?.weeks.flatMap(w => w.list).find(x => x.key === route.guide); return <Record guide={s && plan ? { s, tone: plan.tone } : null} onLeave={() => { location.hash = route.guide ? '/coach' : ''; }} onDone={(data, g) => void (async () => { const id = await runId(d.me.id, data.started); location.hash = g ? '/coach' : ''; setTimeout(() => setOpen({ fresh: { id, name: g && plan ? sessionName(g.s, plan).slice(0, 60) : '', data, rec: true } }), 60); })()} />; }
   if (!d) return <main className="wait">{err ? <><p>{err}</p><button className="chip on" onClick={() => void load()}>Try again</button></> : <h1 className="wordmark">Run Fast</h1>}</main>;
 
-  const view = { ...d, activities: withWaiting(d.activities, d.me.id) }, me = d.people[0];
+  const view = { ...d, activities: seenActs }, me = d.people[0];
   // Shown and kept right away, so nothing blinks out between the save landing and the next refresh.
   const patch = (f: (l: Activity[]) => Activity[]) => {
     const h = { ...d, activities: f(d.activities) }, p = pages[d.me.id]; setD(h); store.put('home', JSON.stringify(h));
@@ -71,7 +76,8 @@ export default function App() {
   const save = (x: Draft) => {
     hold(x); if (open && typeof open === 'object' && 'fresh' in open && open.fresh.rec) clearRecording(); // let go only once the run is safely in line
     setOpen(null); patch(l => [asActivity(x, d.me.id, l.find(a => a.id === x.id)), ...l.filter(a => a.id !== x.id)].sort(byDay));
-    setToast({ text: navigator.onLine ? 'Saved' : 'Saved on your phone. It sends when you have signal.' }); void load();
+    const said = plan && after(build(plan, [...runs.filter(r => r.id !== x.id), x], now), x.id, plan);
+    setToast({ text: navigator.onLine ? said || 'Saved' : 'Saved on your phone. It sends when you have signal.' }); void load();
   };
   const remove = (a: Activity) => {
     if (route.run === a.id) location.hash = `/p/${d.me.id}`;
@@ -92,9 +98,17 @@ export default function App() {
     runs.forEach(hold); setOpen(null); patch(o => [...runs.map(x => asActivity(x, d.me.id)), ...o].sort(byDay)); setToast({ text: `${runs.length} runs added` }); void load(); go(d.me.id);
   };
   const change = () => load();
+  const savePlan = async (p: Plan | null, said?: string) => {
+    await api.planSet(p); if (p) keepVoice();
+    // the weekly goal follows the plan, so the lane fills with the runs the coach asked for
+    const g = p && me.goals.find(x => !x.ended && x.metric === 'times'); if (g && p && g.target !== p.days.length && p.days.join() !== plan?.days.join()) await api.goalSet(g.id, { metric: 'times', target: p.days.length }).catch(() => {});
+    const h = { ...d, plan: p }; setD(h); store.put('home', JSON.stringify(h)); if (said) setToast({ text: said }); scrollTo(0, 0); void load();
+  };
+  const guided = (s: Planned) => { setOpen(null); location.hash = `/record/${s.key}`; }, due = coach && (coach.next?.state === 'today' || coach.makeup) ? coach.next : null;
+  const strip = coach?.next && plan ? { when: coach.away ? 'Plan paused' : due ? (coach.makeup ? 'You can still do this today' : 'Today') : `Next run, ${calDay(coach.next.day)}`, what: `${sessionName(coach.next, plan)}, ${size(coach.next)}` } : null;
   const page = route.person ? pages[route.person] : null;
   const runOf = route.run ? [...view.activities, ...Object.values(pages).flatMap(p => withWaiting(p.activities, d.me.id).filter(a => a.who === p.id))].find(a => a.id === route.run) : undefined, owner = runOf && d.people.find(p => p.id === runOf.who), theirs = runOf ? (pages[runOf.who]?.id === d.me.id ? withWaiting(pages[runOf.who].activities, d.me.id) : pages[runOf.who]?.activities) ?? view.activities.filter(a => a.who === runOf.who) : [];
-  const place = sheet ?? (route.run ? "A run's page" : route.notes ? 'Notes page' : !route.person ? 'Crew page' : route.person === d.me.id ? 'Your page' : "A friend's page"), news = d.news ?? 0;
+  const place = sheet ?? (route.run ? "A run's page" : route.notes ? 'Notes page' : route.coach ? 'Coach page' : !route.person ? 'Crew page' : route.person === d.me.id ? 'Your page' : "A friend's page"), news = d.news ?? 0;
   const list = () => { setNoting(false); setOpen(null); location.hash = '/notes'; };
   return (
     <NoteCtx.Provider value={ctx}>
@@ -102,12 +116,13 @@ export default function App() {
       {err && <p className="offline" role="status">{waiting().length ? 'No signal. Your run is safe on this phone.' : err}</p>}
       {route.run ? <RunPage key={route.run} id={route.run} seen={runOf} who={owner} theirs={theirs} me={d.me.id} now={now} onBack={back} onEdit={setOpen} onChange={change} onPerson={go} />
         : route.notes ? <NotesPage stamp={stamp + news} onBack={() => go(null)} onWrite={() => setNoting(true)} onSeen={seen} /> : route.person ? (page ? <PersonPage key={page.id} p={page.id === d.me.id ? { ...page, activities: withWaiting(page.activities, d.me.id) } : page} me={d.me.id} onBack={() => go(null)} onEdit={setOpen} onOpen={openRun} onChange={change} onGoals={() => setOpen('goals')} onMe={() => setOpen('me')} /> : <main className="wait"><p className="soft">{err || 'One sec'}</p></main>)
-        : <Home d={view} now={now} onPerson={go} onOpen={openRun} onEdit={setOpen} onChange={change} onCrew={() => setOpen('crew')} onChallenge={() => setOpen('challenge')} onGoals={() => setOpen('goals')} toast={text => setToast({ text })} />}
-      <div className="bar"><nav><button aria-current={!route.person && !route.notes && !route.run ? 'page' : undefined} onClick={() => go(null)}>Crew</button><button className="add" onClick={() => setOpen('add')}>Add</button><button aria-current={route.person === d.me.id ? 'page' : undefined} onClick={() => go(d.me.id)}>You</button></nav>
+        : route.coach ? <Coach plan={plan} runs={runs} now={now} color={d.me.color} onSave={savePlan} onStart={guided} onTyped={() => setOpen('log')} onOpen={openRun} />
+        : <Home d={view} today={strip} onCoach={() => { location.hash = '/coach'; }} now={now} onPerson={go} onOpen={openRun} onEdit={setOpen} onChange={change} onCrew={() => setOpen('crew')} onChallenge={() => setOpen('challenge')} onGoals={() => setOpen('goals')} toast={text => setToast({ text })} />}
+      <div className="bar"><nav><button aria-current={!route.person && !route.notes && !route.run && !route.coach ? 'page' : undefined} onClick={() => go(null)}>Crew</button><button aria-current={route.coach ? 'page' : undefined} onClick={() => { location.hash = '/coach'; }}>Coach</button><button className="add" onClick={() => setOpen('add')}>Add</button><button aria-current={route.person === d.me.id ? 'page' : undefined} onClick={() => go(d.me.id)}>You</button></nav>
         <button className="penbtn" aria-label={news ? `Notes for Dixon, ${news} new` : 'Leave Dixon a note'} onClick={() => setNoting(!noting)}><Pen />{news > 0 && <b>{news}</b>}</button></div>
       {noting && <NoteBar place={place} news={news} onClose={() => setNoting(false)} onList={list} onSent={text => { setToast({ text }); setStamp(s => s + 1); }} />}
-      {open === 'add' && <AddSheet onRecord={() => { setOpen(null); location.hash = '/record'; }} onType={() => setOpen('log')} onFiles={brought} onClose={() => setOpen(null)} />}
-      {(open === 'log' || (open && typeof open === 'object')) && <LogSheet edit={typeof open === 'object' && !('fresh' in open) ? open : null} fresh={typeof open === 'object' && 'fresh' in open ? open.fresh : null} onSave={save} onDelete={remove} onClose={() => setOpen(null)} />}
+      {open === 'add' && <AddSheet planned={due && plan ? `${sessionName(due, plan)}, ${size(due)}` : null} onPlanned={() => due && guided(due)} onRecord={() => { setOpen(null); location.hash = '/record'; }} onType={() => setOpen('log')} onFiles={brought} onClose={() => setOpen(null)} />}
+      {(open === 'log' || (open && typeof open === 'object')) && <LogSheet coached={!!plan && coach?.stage !== 'over'} edit={typeof open === 'object' && !('fresh' in open) ? open : null} fresh={typeof open === 'object' && 'fresh' in open ? open.fresh : null} onSave={save} onDelete={remove} onClose={() => setOpen(null)} />}
       {open === 'goals' && <GoalSheet goals={me.goals} onDone={change} onClose={() => setOpen(null)} />}
       {open === 'challenge' && d.crew && <ChallengeSheet crew={d.crew} onDone={change} onClose={() => setOpen(null)} />}
       {open === 'crew' && <CrewSheet d={d} onSwitch={load} onClose={() => setOpen(null)} toast={text => setToast({ text })} />}

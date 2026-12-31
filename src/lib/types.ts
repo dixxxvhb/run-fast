@@ -1,8 +1,11 @@
 import type { Track } from './gps';
+import type { Plan, Race, Ran } from './coach';
 export type Metric = 'times' | 'minutes' | 'miles';
 export type Goal = { id: string; metric: Metric; target: number; started: string; ended: string | null };
 export type Who = { id: string; name: string; color: string; photo?: string | null };
-export type Person = Who & { goals: Goal[] };
+/** What friends see of someone's plan. */
+export type RaceOn = { race: Race; day: string; starts: string };
+export type Person = Who & { goals: Goal[]; race?: RaceOn | null };
 export type Activity = {
   id: string; who: string; day: string; /** to the second: 28:42 is 28.7 */ minutes: number; miles: number | null; effort: number | null; note: string | null;
   private: boolean; at: string;
@@ -14,7 +17,7 @@ export type Activity = {
 export type Challenge = { id: string; by: string | null; name: string; kind: 'together' | 'most'; metric: Metric; target: number | null; starts: string; ends: string };
 export type Crew = { id: string; name: string; code: string; size: number };
 export type Note = { id: string; words: string; place: string; stage: 'sent' | 'working' | 'question' | 'live' | 'aside'; reply: string | null; options: string[]; answer: string | null; at: string; fresh: boolean; pending?: boolean };
-export type Home = { news?: number; me: Who; crews: Crew[]; crew: Crew | null; people: Person[]; activities: Activity[]; challenges: Challenge[] };
+export type Home = { news?: number; /** the coach's plan, and my own runs since it started */ plan?: Plan | null; log?: Ran[]; me: Who; crews: Crew[]; crew: Crew | null; people: Person[]; activities: Activity[]; challenges: Challenge[] };
 export type RunPage = Activity & { person: Who; track: Track | null };
 export type PersonPage = Person & { activities: Activity[] };
 

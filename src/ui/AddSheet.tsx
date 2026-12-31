@@ -4,7 +4,7 @@ import { Sheet, useBusy } from './bits';
 import { recording } from './Record';
 
 export type Brought = { name: string; data: RunData };
-export function AddSheet({ onRecord, onType, onFiles, onClose }: { onRecord: () => void; onType: () => void; onFiles: (l: Brought[]) => Promise<void>; onClose: () => void }) {
+export function AddSheet({ planned, onPlanned, onRecord, onType, onFiles, onClose }: { /** today's run from the coach */ planned: string | null; onPlanned: () => void; onRecord: () => void; onType: () => void; onFiles: (l: Brought[]) => Promise<void>; onClose: () => void }) {
   const file = useRef<HTMLInputElement>(null), [how, setHow] = useState(false), { busy, err, run } = useBusy();
   const read = (list: FileList | null) => { const files = [...(list ?? [])]; if (!files.length) return; void run(async () => {
     const got: Brought[] = [], bad: string[] = [];
@@ -15,7 +15,8 @@ export function AddSheet({ onRecord, onType, onFiles, onClose }: { onRecord: () 
   }); };
   return (
     <Sheet title="Add a run" onClose={onClose}>
-      <button className="big" onClick={onRecord}>{recording() ? 'Back to the run you were recording' : 'Record a run'}</button>
+      {planned && !recording() && <button className="big two" onClick={onPlanned}>Today's run, with your coach<span>{planned}</span></button>}
+      <button className={`big ${planned && !recording() ? 'second' : ''}`} onClick={onRecord}>{recording() ? 'Back to the run you were recording' : 'Record a run'}</button>
       <button className="big second" onClick={onType}>Type one in</button>
       <button className="big second" disabled={busy} onClick={() => file.current?.click()}>{busy ? 'Reading it' : 'Bring in a run file'}</button>
       {/* no accept list: an iPhone greys out GPX files when there is one */}

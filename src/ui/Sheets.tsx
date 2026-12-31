@@ -101,7 +101,7 @@ export function MeSheet({ d, onDone, onGone, onNotes, onClose }: { d: Home; onDo
       <p className="soft">Open Run Fast there, tap "I already have Run Fast", and type this code.</p>
       {code ? <p className="code">{code}</p> : <button className="chip" disabled={busy} onClick={() => run(async () => setCode(await api.linkCode()))}>Get a code</button>}
       <h3>Who sees what</h3>
-      <p className="soft">People in your crews see your runs, what you wrote on them, and your goals. If a run has a map, they see the route without the area around where you started and ended. Anything marked "Only I can see this" stays with you, though it still counts toward your own goal.</p>
+      <p className="soft">People in your crews see your runs, what you wrote on them, and your goals. If a run has a map, they see the route without the area around where you started and ended. Anything marked "Only I can see this" stays with you, though it still counts toward your own goal. If you're training for a race, they see which race and when, not how it's going.</p>
       {err && <p className="err" role="alert">{err}</p>}
       {sure ? <button className="quiet danger" disabled={busy} onClick={() => run(async () => { await api.deleteMe(); onGone(); })}>Yes, delete everything of mine for good</button> : <button className="quiet" onClick={() => setSure(true)}>Delete my account</button>}
     </Sheet>

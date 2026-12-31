@@ -84,10 +84,24 @@ begin
     and has_function_privilege('service_role', 'public.runfastdesk()', 'execute'), 'only the server key reads everyone''s notes';
   assert jsonb_typeof(runfastdesk()) = 'array', 'and it answers';
 
+  -- the coach: friends see the race and nothing else about it, and only I can change it
+  assert runfast_home(ta, null, t)->'plan' = 'null'::jsonb and runfast_home(ta, null, t)->'log' = '[]'::jsonb, 'no plan to start with';
+  perform runfast_plan_set(ta, jsonb_build_object('race', '10k', 'day', t + 70, 'starts', t, 'off', '[{"why":"sick"}]'::jsonb));
+  perform runfast_plan_set(ta, jsonb_build_object('race', '10k', 'day', t + 77, 'starts', t, 'off', '[{"why":"sick"}]'::jsonb));
+  h := runfast_home(ta, null, t);
+  assert h->'plan'->>'day' = (t + 77)::text and jsonb_array_length(h->'log') = 2 and h->'people'->0->'race'->>'race' = '10k', 'my plan, and all my runs for it, private ones too';
+  h := runfast_home(tb, null, t);
+  assert h->'plan' = 'null'::jsonb and h->'log' = '[]'::jsonb and h::text not like '%sick%' and runfast_person(tb, ida)::text not like '%sick%' and runfast_person(tb, ida)->'race'->>'race' = '10k', 'a friend sees the race, never that I was sick';
+  ok := false; begin perform runfast_plan_set(ta, jsonb_build_object('race', 'ultra', 'day', t + 70, 'starts', t)); exception when others then ok := true; end; assert ok, 'only races it can coach';
+  ok := false; begin perform runfast_plan_set('0123456789012345678901234567', null); exception when others then ok := true; end; assert ok, 'bad token refused';
+  perform runfast_plan_set(tb, null); assert runfast_home(ta, null, t)->'plan'->>'race' = '10k', 'taking down mine leaves theirs';
+  assert not has_table_privilege('anon', 'runfast.plans', 'select') and not has_table_privilege('authenticated', 'runfast.plans', 'select'), 'plans table is closed';
+
   perform runfast_leave(tb, (crew->>'id')::uuid);
   ok := false; begin perform runfast_person(tb, ida); exception when others then ok := true; end; assert ok, 'leaving closes the door';
   perform runfast_delete_me(ta);
   assert not exists (select 1 from runfast.activities where id in (act, priv)) and not exists (select 1 from runfast.crews where id = (crew->>'id')::uuid), 'delete me takes everything';
+  assert not exists (select 1 from runfast.plans where person_id = ida), 'the plan too';
   assert not has_function_privilege('anon', 'runfast.who(text)', 'execute') and not has_schema_privilege('anon', 'runfast', 'usage')
     and not has_table_privilege('anon', 'runfast.activities', 'select') and has_function_privilege('anon', 'public.runfast_home(text,uuid,date)', 'execute'), 'only the front door is open';
 end $$;

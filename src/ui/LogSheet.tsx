@@ -10,7 +10,7 @@ import { Pick, Sheet } from './bits';
 const digits = (s: string, n: number) => s.replace(/\D/g, '').slice(0, n);
 export type Fresh = { id: string; name: string; data: RunData; /** from Record, not a file */ rec?: boolean };
 /** Types a run in, edits one, or names one that was just recorded or brought in (its miles and time are what the GPS says). */
-export function LogSheet({ edit, fresh, onSave, onDelete, onClose }: { edit: Activity | null; fresh: Fresh | null; onSave: (d: Draft) => void; onDelete: (a: Activity) => void; onClose: () => void }) {
+export function LogSheet({ edit, fresh, coached, onSave, onDelete, onClose }: { edit: Activity | null; fresh: Fresh | null; /** the coach reads how it felt */ coached: boolean; onSave: (d: Draft) => void; onDelete: (a: Activity) => void; onClose: () => void }) {
   const from = edit ?? fresh?.data, secs = from ? Math.round(from.minutes * 60) : 0, now = today(), began = fresh ? new Date(fresh.data.started) : null, gps = !!fresh || !!edit?.started;
   const [title, setTitle] = useState(edit?.title ?? (fresh && began ? fresh.name || partOfDay(began) : ''));
   const [miles, setMiles] = useState(from?.miles ? String(from.miles) : ''), [min, setMin] = useState(from ? String(Math.floor(secs / 60)) : ''), [sec, setSec] = useState(from ? String(secs % 60).padStart(2, '0') : '');
@@ -35,7 +35,7 @@ export function LogSheet({ edit, fresh, onSave, onDelete, onClose }: { edit: Act
         </>}
         {!gps && <Pick label="When" value={other ? 'other' : day} options={[[now, 'Today'], [addDays(now, -1), 'Yesterday'], ['other', 'Another day']]} onChange={v => { if (v === 'other') setOther(true); else { setOther(false); setDay(v); } }} />}
         {other && !gps && <label className="row"><span>Day</span><input type="date" max={now} value={day} onChange={e => setDay(e.target.value)} /></label>}
-        <Pick label="How did it feel?" value={effort} options={[[3, 'Easy'], [5, 'Good'], [7, 'Hard'], [9, 'All out']]} onChange={v => setEffort(v === effort ? 0 : v)} />
+        <Pick label="How did it feel?" value={effort} options={[[3, 'Easy'], [5, 'Good'], [7, 'Hard'], [9, 'All out']]} onChange={v => setEffort(v === effort ? 0 : v)} />{coached && <p className="soft">Your coach sets next week by this, so tell the truth.</p>}
         <label className="row"><span>Name</span><input value={title} maxLength={60} placeholder="Optional" onChange={e => setTitle(e.target.value)} /></label>
         <label className="row"><span>Note</span><input value={note} maxLength={280} placeholder="Optional" onChange={e => setNote(e.target.value)} /></label>
         <label className="row toggle"><span>Only I can see this</span><input type="checkbox" checked={priv} onChange={e => setPriv(e.target.checked)} /></label>

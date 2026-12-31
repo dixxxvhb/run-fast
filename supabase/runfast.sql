@@ -124,6 +124,18 @@ create table if not exists runfast.notes (
 );
 create index if not exists notes_person_idx on runfast.notes (person_id);
 
+-- 12-31: the coach (Kaley). One race plan a person: what they told the coach and what they changed. The weeks are worked out on the phone (src/lib/coach.ts).
+-- Friends see the race, its day and when training started. Never the rest: being sick or hurt is theirs.
+create table if not exists runfast.plans (
+  person_id uuid primary key references runfast.people(id) on delete cascade,
+  race text not null check (race in ('5k','10k')),
+  race_day date not null,
+  starts date not null,
+  data jsonb not null check (jsonb_typeof(data) = 'object' and length(data::text) <= 12000),
+  updated_at timestamptz not null default now(),
+  check (race_day > starts and race_day - starts <= 200)
+);
+
 revoke all on schema runfast from public, anon, authenticated;
 revoke all on all tables in schema runfast from public, anon, authenticated;
 
@@ -188,6 +200,11 @@ $$;
 create or replace function runfast.goal_json(g runfast.goals) returns jsonb
 language sql stable as $$
   select jsonb_build_object('id', g.id, 'metric', g.metric, 'sport', g.sport, 'target', g.target, 'started', g.started_on, 'ended', g.ended_on)
+$$;
+
+create or replace function runfast.race_json(p uuid) returns jsonb
+language sql stable security definer set search_path = runfast as $$
+  select jsonb_build_object('race', race, 'day', race_day, 'starts', starts) from runfast.plans where person_id = p
 $$;
 
 create or replace function runfast.crew_json(c runfast.crews) returns jsonb
@@ -311,11 +328,15 @@ begin
     (select min(starts) from runfast.challenges where crew_id = c.id and ends >= t - 7));
   return jsonb_build_object(
     'me', runfast.person_json(p),
+    'plan', (select x.data from runfast.plans x where x.person_id = me),
+    -- my own runs since training started, just the numbers: the coach reads them all, and the list below only goes back a few weeks
+    'log', (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'day', a.day, 'minutes', a.minutes, 'miles', a.miles, 'effort', a.effort) order by a.day), '[]')
+              from runfast.activities a join runfast.plans x on x.person_id = me where a.person_id = me and a.day >= least(x.starts, t - 28)),
     'news', (select count(*) from runfast.notes n where n.person_id = me and n.desk_at > coalesce(n.seen_at, '-infinity')),
     'crews', (select coalesce(jsonb_agg(runfast.crew_json(cr) order by m.joined_at), '[]')
                 from runfast.crews cr join runfast.members m on m.crew_id = cr.id and m.person_id = me),
     'crew', case when c.id is null then null else runfast.crew_json(c) end,
-    'people', (select coalesce(jsonb_agg(runfast.person_json(x) || jsonb_build_object('goals',
+    'people', (select coalesce(jsonb_agg(runfast.person_json(x) || jsonb_build_object('race', runfast.race_json(x.id), 'goals',
                   (select coalesce(jsonb_agg(runfast.goal_json(g) order by g.started_on, g.id), '[]') from runfast.goals g
                     where g.person_id = x.id and (g.ended_on is null or g.ended_on >= since))) order by (x.id <> me), x.created_at), '[]')
                 from runfast.people x where x.id = me or exists (select 1 from runfast.members m where m.crew_id = c.id and m.person_id = x.id)),
@@ -334,7 +355,7 @@ declare me uuid := runfast.who(p_token); p runfast.people;
 begin
   if not runfast.share_crew(p_person, me) then raise exception 'not in your crew'; end if;
   select * into p from runfast.people where id = p_person;
-  return runfast.person_json(p) || jsonb_build_object(
+  return runfast.person_json(p) || jsonb_build_object('race', runfast.race_json(p.id),
     'goals', (select coalesce(jsonb_agg(runfast.goal_json(g) order by g.started_on, g.id), '[]') from runfast.goals g where g.person_id = p.id),
     'activities', (select coalesce(jsonb_agg(runfast.act_json(a, me) order by a.day desc, a.created_at desc), '[]') from runfast.activities a
                     where a.person_id = p.id and (p.id = me or not a.private)));
@@ -428,6 +449,17 @@ declare me uuid := runfast.who(p_token);
 begin
   if (select count(*) from runfast.goals where person_id = me and ended_on is null) <= 1 then raise exception 'Keep one goal so your lane has somewhere to go'; end if;
   update runfast.goals set ended_on = runfast.today(p_today) where id = p_id and person_id = me and ended_on is null;
+end $$;
+
+-- ---------- the coach ----------
+-- Null takes the plan down.
+create or replace function public.runfast_plan_set(p_token text, p_plan jsonb) returns void
+language plpgsql security definer set search_path = runfast, public as $$
+declare me uuid := runfast.who(p_token);
+begin
+  if p_plan is null or jsonb_typeof(p_plan) = 'null' then delete from runfast.plans where person_id = me; return; end if;
+  insert into runfast.plans (person_id, race, race_day, starts, data) values (me, p_plan->>'race', (p_plan->>'day')::date, (p_plan->>'starts')::date, p_plan)
+  on conflict (person_id) do update set race = excluded.race, race_day = excluded.race_day, starts = excluded.starts, data = excluded.data, updated_at = now();
 end $$;
 
 -- ---------- challenges ----------

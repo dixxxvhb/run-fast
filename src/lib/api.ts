@@ -1,6 +1,7 @@
 import type { Track } from './gps';
 import type { Activity, Challenge, Crew, Goal, Home, Note, PersonPage, RunPage, Who } from './types';
 import { today } from './dates';
+import type { Plan, Ran } from './coach';
 
 const URL_ = import.meta.env.VITE_SUPABASE_URL as string;
 const KEY = import.meta.env.VITE_SUPABASE_ANON_KEY as string;
@@ -54,6 +55,7 @@ export const api = {
   cheer: (id: string, on: boolean) => mine<void>('cheer', { p_id: id, p_on: on }),
   comment: (id: string, body: string) => mine<void>('comment', { p_id: id, p_body: body }),
   uncomment: (id: string) => mine<void>('comment_delete', { p_id: id }),
+  planSet: (plan: Plan | null) => mine<void>('plan_set', { p_plan: plan }),
   goalSet: (id: string | null, g: Pick<Goal, 'metric' | 'target'>) => mine<void>('goal_set', { p_id: id, p_metric: g.metric, p_sport: null, p_target: g.target, p_today: today() }),
   goalEnd: (id: string) => mine<void>('goal_end', { p_id: id, p_today: today() }),
   challengeNew: (crew: string, c: Omit<Challenge, 'id' | 'by'>) => mine<void>('challenge_new', { p_crew: crew, p_name: c.name, p_kind: c.kind, p_metric: c.metric, p_sport: null, p_target: c.target, p_starts: c.starts, p_ends: c.ends }),
@@ -102,6 +104,12 @@ export function flush(): Promise<string | null> {
 }
 export const byDay = (a: Activity, b: Activity) => (a.day === b.day ? (a.at < b.at ? 1 : -1) : a.day < b.day ? 1 : -1);
 export const asActivity = (d: Draft, me: string, old?: Activity): Activity => { const { track: _, mine, ...run } = d; return { ...(old ?? { at: new Date().toISOString(), cheers: [], comments: [] }), ...run, mini: mine || run.mini || old?.mini || null, who: me }; };
+/** Every run of mine the coach should read: the server's list, minus what was deleted here, with this phone's newer copy of anything recent. */
+export const myLog = (log: Ran[], recent: Activity[], me: string): Ran[] => {
+  const b = new Set(bin().map(x => x.id)), l = new Map(log.filter(r => !b.has(r.id)).map(r => [r.id, r]));
+  for (const a of recent) if (a.who === me) l.set(a.id, { id: a.id, day: a.day, minutes: a.minutes, miles: a.miles, effort: a.effort });
+  return [...l.values()];
+};
 /** What the server last said, plus what's still on this phone, minus what was just deleted here. */
 export const withWaiting = (acts: Activity[], me: string): Activity[] => {
   const w = waiting(), b = new Set(bin().map(x => x.id)); if (!w.length && !b.size) return acts;

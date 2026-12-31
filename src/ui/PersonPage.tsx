@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { Activity, PersonPage as P } from '../lib/types';
-import { addDays, addMonths, dayOf, monthName, monthOf, shortDay, span, today, weekStart, weekday } from '../lib/dates';
+import { RACE, weeksOf } from '../lib/coach';
+import { addDays, addMonths, dayOf, daysBetween, monthName, monthOf, shortDay, span, today, weekStart, weekday } from '../lib/dates';
 import { clock, down1, effortSum, goalProgress, hm, monthCompare, prs, round1, runStreak, total, unit } from '../lib/stats';
 import { Dot, tint } from './bits';
 import { WeekLine } from './Charts';
@@ -23,7 +24,7 @@ export function PersonPage({ p, me, onBack, onEdit, onChange, onGoals, onMe, onO
   return (
     <main className="person" style={tint(p.color)}>
       <header className="top"><button className="quiet" onClick={onBack}>Back</button>{mine && <button className="quiet" onClick={onMe}>Settings</button>}</header>
-      <div className="who"><Dot p={p} size={76} /><div className="grow"><h1>{p.name}</h1><p className="soft">{acts.length} {unit('times', acts.length)}</p></div></div>
+      <div className="who"><Dot p={p} size={76} /><div className="grow"><h1>{p.name}</h1><p className="soft">{acts.length} {unit('times', acts.length)}</p>{p.race && p.race.day >= now && <p className="soft">{p.race.starts > now ? `Training for a ${RACE[p.race.race]} on ${shortDay(p.race.day)}` : `Training for a ${RACE[p.race.race]} on ${shortDay(p.race.day)}, week ${daysBetween(p.race.starts, week) / 7 + 1} of ${weeksOf(p.race)}`}</p>}</div></div>
       <div className="tabs" role="tablist">{([['progress', 'Progress'], ['runs', 'Runs']] as const).map(([k, l]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{l}</button>)}</div>
       {tab === 'runs' ? <section className="list">
         {acts.slice(0, n).map(a => <Item key={a.id} a={a} who={p} me={me} now={now} onEdit={onEdit} onChange={onChange} onOpen={onOpen} />)}

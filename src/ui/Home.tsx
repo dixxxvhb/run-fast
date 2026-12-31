@@ -4,6 +4,7 @@ import { api, store } from '../lib/api';
 import { daysBetween, shortDay, weekStart, weekday } from '../lib/dates';
 import { down1, goalProgress, round1, standings, unit, weekPart } from '../lib/stats';
 import { Dot, inviteLink, isIOS, standalone, tint, useBusy } from './bits';
+import { raceLine } from '../lib/coachText';
 import { Track } from './Track';
 import { Item } from './Feed';
 
@@ -43,7 +44,7 @@ function ChallengeRow({ c, d, now, onChange }: { c: Challenge; d: HomeData; now:
     </div>
   );
 }
-export function Home({ d, now, onPerson, onOpen, onEdit, onChange, onCrew, onChallenge, onGoals, toast }: { d: HomeData; now: string; onPerson: (id: string) => void; onOpen: (id: string) => void; onEdit: (a: Activity) => void; onChange: () => Promise<void>; onCrew: () => void; onChallenge: () => void; onGoals: () => void; toast: (s: string) => void }) {
+export function Home({ d, now, onPerson, onOpen, onEdit, onChange, onCrew, onChallenge, onGoals, today, onCoach, toast }: { d: HomeData; now: string; onPerson: (id: string) => void; onOpen: (id: string) => void; onEdit: (a: Activity) => void; onChange: () => Promise<void>; onCrew: () => void; onChallenge: () => void; onGoals: () => void; today: { when: string; what: string } | null; onCoach: () => void; toast: (s: string) => void }) {
   const week = weekStart(now), acts = (id: string) => d.activities.filter(a => a.who === id);
   const runners = d.people.map(p => ({ p, part: weekPart(p.goals, acts(p.id), week), moved: acts(p.id).some(a => a.day === now) }));
   const mine = goalProgress(d.people[0].goals, acts(d.me.id), week), all = mine.length > 0 && mine.every(g => g.part >= 1), left = 7 - weekday(now);
@@ -53,6 +54,7 @@ export function Home({ d, now, onPerson, onOpen, onEdit, onChange, onCrew, onCha
     <main>
       <header className="top"><button className="bare crewname" onClick={onCrew}><h1>{d.crew?.name ?? 'Run Fast'}</h1><span className="soft">{d.crew ? `${d.crew.size} ${d.crew.size === 1 ? 'person' : 'people'} · Crew settings` : 'Start or join a crew'}</span></button>
         {d.crew && <button className="chip on" onClick={invite}>Invite</button>}</header>
+      {today && <button className="bare todayrow" style={tint(d.me.color)} onClick={onCoach}><span className="grow"><span className="soft">{today.when}</span><b>{today.what}</b></span><span className="chip on">Open</span></button>}
       <Track runners={runners}>
         <button className="bare mine" onClick={onGoals}>
           {mine.length === 1 ? <><span className="huge" style={{ ['--n' as string]: `${down1(mine[0].done)}`.length + `${mine[0].goal.target}/`.length * 0.5 }}>{down1(mine[0].done)}<em>/{mine[0].goal.target}</em></span><span>{unit(mine[0].goal.metric, mine[0].goal.target)}</span></>
@@ -62,7 +64,7 @@ export function Home({ d, now, onPerson, onOpen, onEdit, onChange, onCrew, onCha
       </Track>
       <ul className="lanes">{runners.map(r => { const g = goalProgress(r.p.goals, acts(r.p.id), week); return (
         <li key={r.p.id}><button className="bare" onClick={() => onPerson(r.p.id)}><Dot p={r.p} size={36} /><span className="grow"><b>{r.p.id === d.me.id ? 'You' : r.p.name}</b>
-          <span className="soft">{g.map(x => `${down1(x.done)} of ${x.goal.target} ${unit(x.goal.metric, x.goal.target)}`).join(', ')}</span></span>
+          <span className="soft">{g.map(x => `${down1(x.done)} of ${x.goal.target} ${unit(x.goal.metric, x.goal.target)}`).concat(raceLine(r.p.race, now) || []).join(', ')}</span></span>
           {r.moved && <span className="today" style={tint(r.p.color)}>Today</span>}</button></li>); })}
         {d.crew && d.people.length === 1 && <li><button className="bare invite" onClick={invite}><span className="dot empty" /><span className="grow"><b>Invite someone</b><span className="soft">They get the next lane in</span></span></button></li>}
       </ul>

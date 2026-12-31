@@ -28,9 +28,9 @@ self.addEventListener('fetch', (e) => {
     })());
     return;
   }
-  e.respondWith((async () => { // scripts and fonts never change under the same name; icons and the rest do
+  e.respondWith((async () => { // scripts, fonts and the coach's voice never change under the same name; icons and the rest do
     const cache = await caches.open(CACHE), hit = await cache.match(req);
-    if (hit && (font || url.pathname.includes('/assets/'))) return hit;
+    if (hit && (font || url.pathname.includes('/assets/') || url.pathname.includes('/voice/'))) return hit;
     try { const res = await fetch(req); if (res.ok) cache.put(req, res.clone()).catch(() => {}); return res; } catch (err) { if (hit) return hit; throw err; }
   })());
 });
